@@ -128,7 +128,6 @@ jobs:
           BR="${{ github.ref_name }}"
 
           git fetch origin "$BR" --tags
-          git pull --rebase origin "$BR"
 
           if git rev-parse "$TAG" >/dev/null 2>&1; then
             echo "Local tag $TAG already exists — skip create"
@@ -147,18 +146,7 @@ jobs:
           fi
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Sync tree to release tag
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.tag_push.outputs.tag }}"
-          git checkout "$TAG"
-          CUR=$(python -c "import re; t=open('pyproject.toml').read(); m=re.search(r'^version = \"([^\"]+)\"', t, re.M); print(m.group(1))")
-          NEW="${{ steps.version.outputs.new }}"
-          if [ "$CUR" != "$NEW" ]; then
-            echo "pyproject version $CUR != release $NEW after checkout $TAG" >&2
-            exit 1
-          fi
+          echo "pushed_tag=1" >> "$GITHUB_OUTPUT"
 
       - name: Install build tools
         run: python -m pip install --upgrade pip build setuptools wheel
@@ -179,3 +167,30 @@ jobs:
           name: v${{ steps.version.outputs.new }}
           generate_release_notes: true
           files: dist/*
+
+      # ── Rollback on any failure after tag was pushed ──────────────────────
+      - name: Rollback tag and version bump on failure
+        if: failure() && steps.tag_push.outputs.pushed_tag == '1'
+        run: |
+          set +e   # don't fail on cleanup errors
+          TAG="${{ steps.tag_push.outputs.tag }}"
+          BR="${{ github.ref_name }}"
+          NEW="${{ steps.version.outputs.new }}"
+          echo "Rolling back release $TAG …"
+
+          # Delete remote tag
+          git push origin --delete "$TAG" 2>/dev/null && echo "deleted remote $TAG" || echo "remote tag $TAG not found — skipping"
+
+          # Delete local tag
+          git tag -d "$TAG" 2>/dev/null && echo "deleted local $TAG" || true
+
+          # Revert the chore(release) commit if we made one
+          if [ "${{ steps.version.outputs.commit_bump }}" = "1" ]; then
+            BUMP_SHA=$(git log --oneline origin/"$BR" | grep "chore(release): v${NEW}" | head -1 | awk '{print $1}')
+            if [ -n "$BUMP_SHA" ]; then
+              git revert --no-edit "$BUMP_SHA" || true
+              git push origin "HEAD:${BR}" || true
+              echo "reverted bump commit $BUMP_SHA"
+            fi
+          fi
+          echo "Rollback complete."
