@@ -1,0 +1,240 @@
+import asyncio
+import json
+import logging
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+import uvicorn
+
+from .event_bus import get_bus, Event
+
+logger = logging.getLogger(__name__)
+
+_DASHBOARD_DIR = Path(__file__).parent.parent.parent / "dashboard"
+
+
+def _edge_description(edge_type: str) -> str:
+    return {
+        "contains": "Parent symbol owns this child (file → class → method).",
+        "imports": "This file imports the target module.",
+        "inherits": "Class inherits from a base class.",
+        "calls": "This symbol invokes the target callable.",
+        "depends_on": "Type or dependency relationship.",
+    }.get(edge_type, f"Relationship: {edge_type}")
+
+
+class HttpServer:
+    def __init__(
+        self,
+        port: int,
+        storage,
+        skill_loader,
+        graph_engine=None,
+        repo_path: Path | None = None,
+        project_name: str = "unnamed",
+    ):
+        self._port = port
+        self._storage = storage
+        self._skill_loader = skill_loader
+        self._graph = graph_engine
+        self._repo_path = Path(repo_path).resolve() if repo_path else Path()
+        self._project_name = project_name
+        self._server: uvicorn.Server | None = None
+        self._app = self._build_app()
+        self._start_time = time.time()
+
+    def _resolve_path(self, path: str) -> str:
+        p = Path(path)
+        if p.is_absolute():
+            return str(p.resolve())
+        return str((self._repo_path / p).resolve())
+
+    def _relative_path(self, path: str) -> str:
+        try:
+            return str(Path(path).resolve().relative_to(self._repo_path))
+        except ValueError:
+            return path
+
+    def _build_app(self) -> FastAPI:
+        app = FastAPI(title="Cortex", docs_url=None, redoc_url=None)
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+        @app.get("/")
+        async def dashboard():
+            index = _DASHBOARD_DIR / "index.html"
+            if index.exists():
+                return HTMLResponse(index.read_text())
+            return HTMLResponse("<h1>Cortex</h1><p>Dashboard not found.</p>")
+
+        @app.get("/api/status")
+        async def status():
+            stats = self._storage.stats()
+            graph_stats = self._graph.stats() if self._graph else {"nodes": 0, "edges": 0}
+            return {
+                "status": "running",
+                "uptime_s": round(time.time() - self._start_time, 1),
+                "project_name": self._project_name,
+                "repo_path": str(self._repo_path),
+                "skills": self._skill_loader.get_skill_status(),
+                **stats,
+                "graph_nodes": graph_stats.get("nodes", 0),
+                "graph_edges": graph_stats.get("edges", 0),
+            }
+
+        @app.get("/api/symbols")
+        async def symbols(name: str | None = None, file: str | None = None):
+            if name:
+                return self._storage.symbols.find_symbol(name, file)
+            return {"files": self._storage.symbols.count_files(), "symbols": self._storage.symbols.count_symbols()}
+
+        @app.get("/api/files")
+        async def files():
+            paths = self._storage.symbols.all_file_paths()
+            return {
+                "project_name": self._project_name,
+                "repo_path": str(self._repo_path),
+                "files": [
+                    {"path": p, "relative": self._relative_path(p)}
+                    for p in sorted(paths)
+                ],
+            }
+
+        @app.get("/api/skills")
+        async def skills():
+            return self._skill_loader.get_skill_status()
+
+        @app.get("/api/graph")
+        async def graph(limit: int = 500):
+            if self._graph is None:
+                return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0}}
+            return self._graph.export_graph(limit=limit)
+
+        @app.get("/api/graph/node")
+        async def graph_node_detail(node_id: str):
+            graph_storage = self._graph._storage if self._graph else None
+            return self._storage.symbols.describe_graph_node(
+                node_id, graph_storage, self._repo_path
+            )
+
+        @app.get("/api/graph/edge")
+        async def graph_edge_detail(from_id: str, to_id: str, edge_type: str):
+            graph_storage = self._graph._storage if self._graph else None
+            symbols = self._storage.symbols
+            src = symbols.describe_graph_node(from_id, graph_storage, self._repo_path)
+            dst = symbols.describe_graph_node(to_id, graph_storage, self._repo_path)
+            return {
+                "edge_type": edge_type,
+                "from": {"id": from_id, "name": src.get("name"), "kind": src.get("kind")},
+                "to": {"id": to_id, "name": dst.get("name"), "kind": dst.get("kind")},
+                "description": _edge_description(edge_type),
+            }
+
+        @app.get("/api/metadata")
+        async def metadata(path: str):
+            path = self._resolve_path(path)
+            data = self._storage.symbols.get_file_metadata(path)
+            if data is None:
+                return {"error": "not found", "path": path}
+            return data
+
+        @app.get("/api/agent-context")
+        async def agent_context(
+            path: str | None = None,
+            symbol: str | None = None,
+            depth: int = 2,
+            format: str = "tree",
+        ):
+            graph_storage = self._graph._storage if self._graph else None
+            symbols = self._storage.symbols
+            resolved = self._resolve_path(path) if path else None
+
+            if resolved and not symbol and format != "payload":
+                return symbols.build_agent_file_view(
+                    resolved, graph_storage, self._repo_path, depth=depth
+                )
+
+            from core.retrieval.symbol_retriever import SymbolRetriever
+            from core.retrieval.graph_retriever import GraphRetriever
+            from core.retrieval.context_builder import ContextBuilder
+
+            items = []
+            sym_ret = SymbolRetriever(self._storage)
+            if resolved:
+                file_item = sym_ret.get_file(resolved)
+                if file_item:
+                    items.append(file_item)
+                if self._graph:
+                    items.append(GraphRetriever(self._graph).get_neighbors(f"file:{resolved}", depth=depth))
+            if symbol:
+                items.extend(sym_ret.find(symbol, resolved))
+                if resolved and self._graph:
+                    items.append(GraphRetriever(self._graph).trace_calls(resolved, symbol, depth=depth))
+            payload = ContextBuilder().build(query=symbol or path or "", items=items, strategy="agent_view")
+            return payload.to_dict()
+
+        @app.get("/api/usages")
+        async def usages(name: str):
+            return self._storage.symbols.find_usages(name)
+
+        @app.get("/api/dependencies")
+        async def dependencies(path: str):
+            from core.graph.graph_models import EdgeType
+            path = self._resolve_path(path)
+            if self._graph is None:
+                return {"file": path, "imports": [], "dependents": []}
+            file_id = f"file:{path}"
+            imports = [
+                {"module": e.to_id.replace("module:", ""), "type": e.type.value}
+                for e in self._graph._storage.all_edges()
+                if e.from_id == file_id and e.type == EdgeType.IMPORTS
+            ]
+            dependents = [
+                d.replace("file:", "") for d in self._graph.dependency.get_dependents(path)
+            ]
+            return {"file": path, "imports": imports, "dependents": dependents}
+
+        @app.websocket("/ws")
+        async def websocket_endpoint(ws: WebSocket):
+            await ws.accept()
+            bus = get_bus()
+            queue = bus.subscribe()
+            try:
+                while True:
+                    try:
+                        event: Event = await asyncio.wait_for(queue.get(), timeout=30.0)
+                        await ws.send_text(json.dumps({
+                            "type": event.type,
+                            "data": event.data,
+                            "ts": event.timestamp,
+                        }, default=str))
+                    except asyncio.TimeoutError:
+                        await ws.send_text('{"type":"ping"}')
+            except WebSocketDisconnect:
+                pass
+            finally:
+                bus.unsubscribe(queue)
+
+        return app
+
+    async def run(self) -> None:
+        config = uvicorn.Config(
+            self._app,
+            host="127.0.0.1",
+            port=self._port,
+            log_level="warning",
+            access_log=False,
+        )
+        self._server = uvicorn.Server(config)
+        await self._server.serve()
+
+    def stop(self) -> None:
+        if self._server:
+            self._server.should_exit = True

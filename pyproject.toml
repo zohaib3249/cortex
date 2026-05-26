@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "cortex"
+version = "0.1.0"
+description = "Semantic infrastructure for AI coding agents"
+requires-python = ">=3.11"
+dependencies = [
+    "watchdog>=4.0",
+    "tomllib; python_version < '3.11'",
+    "mcp>=1.0",
+    "fastapi>=0.111",
+    "uvicorn[standard]>=0.29",
+    "websockets>=12.0",
+    "kuzu>=0.5",
+    "chromadb>=0.5",
+    "tree-sitter>=0.23",
+    "tree-sitter-python>=0.23",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-typescript>=0.23",
+    "click>=8.1",
+    "rich>=13.0",
+    "pydantic>=2.7",
+]
+
+[project.scripts]
+cortex = "cortex.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["cortex*", "core*", "skills*"]

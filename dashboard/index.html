@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cortex</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0d1117; --surface: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e;
+      --green: #3fb950; --blue: #58a6ff; --red: #f85149; --yellow: #d29922;
+      --purple: #bc8cff;
+    }
+    body { background: var(--bg); color: var(--text); font-family: 'SF Mono', 'Fira Code', monospace; font-size: 12px; }
+    header {
+      display: flex; align-items: center; gap: 16px;
+      padding: 10px 20px; border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    header .logo { font-size: 16px; font-weight: 700; color: var(--blue); }
+    header .repo { color: var(--muted); font-size: 11px; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    header .spacer { flex: 1; }
+    .badge {
+      background: var(--bg); border: 1px solid var(--border);
+      border-radius: 6px; padding: 3px 10px; font-size: 11px; color: var(--muted);
+    }
+    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; }
+    .dot.green { background: var(--green); }
+    .dot.red { background: var(--red); }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 260px 1fr 380px;
+      height: calc(100vh - 49px);
+    }
+    .col { border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+    .col:last-child { border-right: none; }
+    .panel-title {
+      padding: 8px 12px; font-size: 10px; text-transform: uppercase;
+      letter-spacing: .8px; color: var(--muted); border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    #file-list { flex: 1; overflow-y: auto; padding: 4px 0; user-select: none; }
+    .tree-actions { display: flex; gap: 4px; }
+    .tree-actions button {
+      background: var(--bg); border: 1px solid var(--border); color: var(--muted);
+      border-radius: 4px; width: 20px; height: 18px; cursor: pointer; font-size: 12px; line-height: 1;
+    }
+    .tree-actions button:hover { color: var(--text); border-color: var(--blue); }
+    .tree-row {
+      display: flex; align-items: center; gap: 4px;
+      padding: 3px 8px 3px 6px; cursor: pointer;
+      white-space: nowrap; overflow: hidden; font-size: 11px;
+    }
+    .tree-row:hover { background: #1c2128; }
+    .tree-row.active { background: #1f2d3d; color: var(--blue); }
+    .tree-row .chevron {
+      width: 12px; flex-shrink: 0; color: var(--muted); font-size: 9px; text-align: center;
+    }
+    .tree-row .chevron.spacer { visibility: hidden; }
+    .tree-row .icon { flex-shrink: 0; font-size: 10px; opacity: .85; }
+    .tree-row .name { overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+    .tree-row.folder-row .name { color: var(--muted); font-weight: 600; }
+    .tree-row.folder-row.open .name { color: var(--text); }
+    .tree-children { display: none; }
+    .tree-children.open { display: block; }
+    #feed { max-height: 180px; overflow-y: auto; border-top: 1px solid var(--border); }
+    .event { padding: 4px 12px; border-bottom: 1px solid #1a1f27; font-size: 10px; color: var(--muted); }
+    .event b { color: var(--blue); font-weight: normal; }
+
+    #graph-canvas { flex: 1; width: 100%; cursor: default; }
+    #graph-canvas.grabbing { cursor: grabbing; }
+    #graph-canvas.hover-node { cursor: pointer; }
+    #graph-canvas.hover-edge { cursor: crosshair; }
+    #graph-hint {
+      position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+      color: var(--muted); font-size: 11px; pointer-events: none; text-align: center;
+    }
+    #graph-wrap { position: relative; flex: 1; display: flex; flex-direction: column; }
+    #graph-tooltip {
+      position: absolute; display: none; z-index: 10;
+      max-width: 360px; max-height: 280px; overflow-y: auto;
+      padding: 10px 12px;
+      background: #21262d; border: 1px solid var(--border);
+      border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+      pointer-events: none; font-size: 11px; line-height: 1.45;
+    }
+    #graph-tooltip .tt-title { color: var(--blue); font-weight: 700; margin-bottom: 6px; word-break: break-word; font-size: 12px; }
+    #graph-tooltip .tt-row { color: var(--muted); margin: 2px 0; }
+    #graph-tooltip .tt-row span { color: var(--text); }
+    #graph-tooltip .tt-section {
+      margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .6px;
+    }
+    #graph-tooltip .tt-desc {
+      margin-top: 6px; padding: 6px 8px; background: var(--bg);
+      border-radius: 4px; color: #c9d1d9; font-size: 10px; white-space: pre-wrap;
+    }
+    #graph-tooltip .tt-item {
+      padding: 2px 0; color: var(--text); font-size: 10px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #graph-tooltip .tt-item span { color: var(--blue); }
+    #graph-legend {
+      position: absolute; top: 36px; right: 10px;
+      background: rgba(22,27,34,.92); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 8px; font-size: 10px; color: var(--muted);
+      pointer-events: none;
+    }
+    #graph-legend div { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+    #graph-legend i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; }
+    #graph-pin-panel {
+      display: none; position: absolute; left: 10px; right: 10px; bottom: 36px;
+      max-height: 220px; overflow-y: auto; z-index: 11;
+      padding: 10px 12px; background: rgba(22,27,34,.97);
+      border: 1px solid var(--blue); border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.5);
+      font-size: 11px; line-height: 1.45; pointer-events: auto;
+    }
+    #graph-pin-panel.visible { display: block; }
+    #graph-pin-panel .pin-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 6px; color: var(--blue); font-weight: 700; font-size: 11px;
+    }
+    #graph-pin-panel .pin-close {
+      background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px;
+    }
+    #graph-pin-panel .pin-close:hover { color: var(--text); }
+
+    #agent-context-wrap {
+      flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0;
+    }
+    #agent-context {
+      flex: 1; overflow: auto; padding: 6px 4px 10px 8px;
+      color: #c9d1d9; line-height: 1.45; font-size: 11px;
+    }
+    #agent-context.raw-mode {
+      padding: 10px 12px; white-space: pre-wrap; word-break: break-word;
+      font-family: inherit;
+    }
+    .ctx-toolbar {
+      display: flex; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border);
+      align-items: center;
+    }
+    .ctx-toolbar button {
+      background: var(--bg); border: 1px solid var(--border); color: var(--muted);
+      border-radius: 4px; padding: 2px 8px; font-size: 10px; cursor: pointer;
+    }
+    .ctx-toolbar button.active { color: var(--blue); border-color: var(--blue); }
+    .ctx-toolbar button:hover { color: var(--text); }
+    .ctx-tree { user-select: none; }
+    .ctx-node { margin: 0; }
+    .ctx-row {
+      display: flex; align-items: flex-start; gap: 4px;
+      padding: 2px 4px; border-radius: 4px; cursor: pointer;
+    }
+    .ctx-row:hover { background: #1c2128; }
+    .ctx-chevron {
+      width: 12px; flex-shrink: 0; color: var(--muted); font-size: 9px;
+      text-align: center; padding-top: 2px;
+    }
+    .ctx-chevron.leaf { visibility: hidden; }
+    .ctx-key { color: var(--purple); flex-shrink: 0; }
+    .ctx-val { color: var(--text); word-break: break-word; }
+    .ctx-val.muted { color: var(--muted); }
+    .ctx-val.link { color: var(--blue); }
+    .ctx-val.edge-type { color: var(--green); font-weight: 600; }
+    .ctx-children { margin-left: 14px; display: none; border-left: 1px solid #21262d; padding-left: 4px; }
+    .ctx-children.open { display: block; }
+    .ctx-badge {
+      font-size: 9px; color: var(--muted); background: var(--bg);
+      border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; margin-left: 4px;
+    }
+    .ctx-empty { color: var(--muted); padding: 12px; font-style: italic; }
+    .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    .stat { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+    .stat label { display: block; color: var(--muted); font-size: 9px; text-transform: uppercase; }
+    .stat span { color: var(--blue); font-size: 14px; font-weight: 700; }
+    #skills-list { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 11px; }
+    .skill-row { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
+    footer {
+      padding: 6px 20px; border-top: 1px solid var(--border); background: var(--surface);
+      display: flex; gap: 16px; font-size: 11px; color: var(--muted);
+    }
+    footer span { color: var(--text); }
+  </style>
+</head>
+<body>
+<header>
+  <div class="logo">◉ <span id="project-name">CORTEX</span></div>
+  <div class="repo" id="repo-path" title="">—</div>
+  <div class="spacer"></div>
+  <div class="badge" id="conn-status"><span class="dot red"></span>connecting</div>
+</header>
+
+<div class="layout">
+  <div class="col">
+    <div class="panel-title">
+      <span>Project Files <span id="file-count">0</span></span>
+      <span class="tree-actions">
+        <button type="button" id="tree-expand-all" title="Expand all folders">+</button>
+        <button type="button" id="tree-collapse-all" title="Collapse all folders">−</button>
+      </span>
+    </div>
+    <div id="file-list"></div>
+    <div class="panel-title">Live Feed</div>
+    <div id="feed"></div>
+  </div>
+
+  <div class="col" id="graph-wrap">
+    <div class="panel-title">Connected Graph <span id="graph-stats">0 nodes · 0 edges</span></div>
+    <canvas id="graph-canvas"></canvas>
+    <div id="graph-tooltip"></div>
+    <div id="graph-pin-panel"></div>
+    <div id="graph-legend">
+      <div><i style="background:#d29922"></i> file</div>
+      <div><i style="background:#58a6ff"></i> class</div>
+      <div><i style="background:#3fb950"></i> function</div>
+      <div><i style="background:#484f58"></i> contains</div>
+      <div><i style="background:#d29922;height:2px"></i> imports</div>
+      <div><i style="background:#3fb950;height:2px"></i> calls</div>
+    </div>
+    <div id="graph-hint">Hover for preview · click to pin · click again to unpin · drag to move</div>
+  </div>
+
+  <div class="col">
+    <div class="stats-grid">
+      <div class="stat"><label>Files</label><span id="stat-files">—</span></div>
+      <div class="stat"><label>Symbols</label><span id="stat-symbols">—</span></div>
+      <div class="stat"><label>Graph Nodes</label><span id="stat-nodes">—</span></div>
+      <div class="stat"><label>Graph Edges</label><span id="stat-edges">—</span></div>
+    </div>
+    <div id="skills-list"></div>
+    <div class="panel-title">Agent Context <span id="ctx-label">select a file</span></div>
+    <div id="agent-context-wrap">
+      <div class="ctx-toolbar">
+        <button type="button" id="ctx-view-tree" class="active">Tree</button>
+        <button type="button" id="ctx-view-raw">Raw JSON</button>
+      </div>
+      <div id="agent-context" class="ctx-tree">
+        <div class="ctx-empty">Select a file to see indexed metadata and graph connections (same data the watcher indexes).</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div>uptime: <span id="f-uptime">—</span></div>
+  <div>graph: <span id="f-graph">—</span></div>
+</footer>
+
+<script>
+const canvas = document.getElementById('graph-canvas');
+const ctx = canvas.getContext('2d');
+let ws, reconnectTimer;
+let graphNodes = [];
+let graphEdges = [];
+let selectedPath = null;
+let dragging = null;
+let hoverNode = null;
+let hoverEdge = null;
+let pinnedNodeId = null;
+let pinnedEdgeKey = null;
+let pinnedTooltipPos = { left: 0, top: 0 };
+const pinPanelEl = document.getElementById('graph-pin-panel');
+let dragStart = null;
+let didDragMove = false;
+let mouseX = -1;
+let mouseY = -1;
+const tooltipEl = document.getElementById('graph-tooltip');
+const graphWrapEl = document.getElementById('graph-wrap');
+
+const EDGE_COLORS = {
+  contains: '#484f58',
+  imports: '#d29922',
+  inherits: '#bc8cff',
+  calls: '#3fb950',
+  depends_on: '#58a6ff',
+};
+
+function resizeCanvas() {
+  const wrap = document.getElementById('graph-wrap');
+  canvas.width = wrap.clientWidth;
+  canvas.height = wrap.clientHeight - 32;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => {
+    document.getElementById('conn-status').innerHTML = '<span class="dot green"></span>connected';
+    clearTimeout(reconnectTimer);
+    fetchStatus();
+    loadFiles();
+    loadGraph();
+  };
+  ws.onmessage = e => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'ping') return;
+    addFeed(ev);
+    if (['SYMBOLS_UPDATED', 'GRAPH_UPDATED'].includes(ev.type)) {
+      fetchStatus();
+      loadFiles();
+      loadGraph();
+      if (selectedPath) loadAgentContext(selectedPath);
+    }
+  };
+  ws.onclose = () => {
+    document.getElementById('conn-status').innerHTML = '<span class="dot red"></span>reconnecting';
+    reconnectTimer = setTimeout(connect, 3000);
+  };
+}
+
+function addFeed(ev) {
+  const feed = document.getElementById('feed');
+  const div = document.createElement('div');
+  div.className = 'event';
+  const ts = new Date(ev.ts * 1000).toLocaleTimeString('en', {hour12: false});
+  const msg = typeof ev.data === 'object' ? JSON.stringify(ev.data) : (ev.data || '');
+  div.innerHTML = `<b>${ev.type}</b> ${ts} — ${escHtml(String(msg).slice(0, 80))}`;
+  feed.insertBefore(div, feed.firstChild);
+  while (feed.children.length > 40) feed.removeChild(feed.lastChild);
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+let repoPath = '';
+let projectName = '';
+
+async function fetchStatus() {
+  try {
+    const d = await (await fetch('/api/status')).json();
+    projectName = d.project_name || 'project';
+    repoPath = d.repo_path || '';
+    document.getElementById('project-name').textContent = projectName;
+    const repoEl = document.getElementById('repo-path');
+    repoEl.textContent = repoPath || '—';
+    repoEl.title = repoPath || '';
+    document.getElementById('stat-files').textContent = d.files ?? '—';
+    document.getElementById('stat-symbols').textContent = d.symbols ?? '—';
+    document.getElementById('stat-nodes').textContent = d.graph_nodes ?? '—';
+    document.getElementById('stat-edges').textContent = d.graph_edges ?? '—';
+    document.getElementById('f-uptime').textContent = d.uptime_s != null ? d.uptime_s + 's' : '—';
+    document.getElementById('f-graph').textContent = `${d.graph_nodes ?? 0}n / ${d.graph_edges ?? 0}e`;
+    document.getElementById('graph-stats').textContent = `${d.graph_nodes ?? 0} nodes · ${d.graph_edges ?? 0} edges`;
+    const skills = d.skills || [];
+    document.getElementById('skills-list').innerHTML = skills.map(s =>
+      `<div class="skill-row"><span style="color:${s.healthy?'var(--green)':'var(--red)'}">●</span> ${s.name} <span style="margin-left:auto;color:var(--muted)">v${s.version}</span></div>`
+    ).join('') || '<span style="color:var(--muted)">no skills</span>';
+  } catch {}
+}
+
+const expandedFolders = new Set();
+let allFolderPaths = [];
+let cachedFileRoot = null;
+
+function buildFileTree(files) {
+  const root = { children: {}, files: [] };
+  for (const f of files) {
+    const abs = f.path || f;
+    let rel = (f.relative || abs).replace(/\\/g, '/');
+    if (repoPath && rel.startsWith(repoPath)) {
+      rel = rel.slice(repoPath.length).replace(/^\//, '');
+    }
+    const parts = rel.split('/').filter(Boolean);
+    if (!parts.length) continue;
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const part = parts[i];
+      if (!node.children[part]) node.children[part] = { children: {}, files: [] };
+      node = node.children[part];
+    }
+    node.files.push({ name: parts[parts.length - 1], path: abs, relative: rel });
+  }
+  return root;
+}
+
+function collectFolderPaths(node, prefix = '') {
+  const paths = [];
+  for (const name of Object.keys(node.children).sort()) {
+    const full = prefix ? `${prefix}/${name}` : name;
+    paths.push(full);
+    paths.push(...collectFolderPaths(node.children[name], full));
+  }
+  return paths;
+}
+
+function renderTreeNode(node, depth = 0, prefix = '') {
+  let html = '';
+  const pad = depth * 14;
+  const folders = Object.keys(node.children).sort((a, b) => a.localeCompare(b));
+  for (const name of folders) {
+    const fullPath = prefix ? `${prefix}/${name}` : name;
+    const isOpen = expandedFolders.has(fullPath);
+    const child = node.children[name];
+    html += `<div class="tree-folder" data-folder="${escHtml(fullPath)}">
+      <div class="tree-row folder-row${isOpen ? ' open' : ''}" style="padding-left:${6 + pad}px" data-folder="${escHtml(fullPath)}">
+        <span class="chevron">${isOpen ? '▼' : '▶'}</span>
+        <span class="icon">📁</span>
+        <span class="name">${escHtml(name)}</span>
+      </div>
+      <div class="tree-children${isOpen ? ' open' : ''}">
+        ${renderTreeNode(child, depth + 1, fullPath)}
+      </div>
+    </div>`;
+  }
+  const files = [...node.files].sort((a, b) => a.name.localeCompare(b.name));
+  for (const f of files) {
+    const active = f.path === selectedPath ? ' active' : '';
+    html += `<div class="tree-row file-row${active}" style="padding-left:${6 + pad}px" data-path="${escHtml(f.path)}" title="${escHtml(f.path)}">
+      <span class="chevron spacer">▶</span>
+      <span class="icon">📄</span>
+      <span class="name">${escHtml(f.name)}</span>
+    </div>`;
+  }
+  return html;
+}
+
+function renderFileTree(root) {
+  const el = document.getElementById('file-list');
+  const html = renderTreeNode(root);
+  el.innerHTML = html || '<div class="tree-row" style="color:var(--muted);padding:12px">No indexed files yet</div>';
+}
+
+function expandAncestors(relativePath) {
+  const parts = relativePath.split('/').filter(Boolean);
+  parts.pop();
+  let acc = '';
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part;
+    expandedFolders.add(acc);
+  }
+}
+
+async function loadFiles() {
+  try {
+    const data = await (await fetch('/api/files')).json();
+    const files = Array.isArray(data) ? data.map(p => ({ path: p, relative: p })) : (data.files || []);
+    if (data.project_name) projectName = data.project_name;
+    if (data.repo_path) repoPath = data.repo_path;
+    document.getElementById('file-count').textContent = files.length;
+    cachedFileRoot = buildFileTree(files);
+    allFolderPaths = collectFolderPaths(cachedFileRoot);
+    if (selectedPath) {
+      const sel = files.find(f => (f.path || f) === selectedPath);
+      if (sel) expandAncestors(sel.relative || selectedPath);
+    }
+    renderFileTree(cachedFileRoot);
+  } catch {}
+}
+
+function refreshFileTree() {
+  if (cachedFileRoot) renderFileTree(cachedFileRoot);
+}
+
+document.getElementById('file-list').addEventListener('click', e => {
+  const folderRow = e.target.closest('.folder-row');
+  if (folderRow) {
+    const folder = folderRow.dataset.folder;
+    if (expandedFolders.has(folder)) expandedFolders.delete(folder);
+    else expandedFolders.add(folder);
+    refreshFileTree();
+    return;
+  }
+  const fileRow = e.target.closest('.file-row');
+  if (fileRow?.dataset.path) selectFile(fileRow.dataset.path);
+});
+
+document.getElementById('tree-expand-all').addEventListener('click', () => {
+  allFolderPaths.forEach(p => expandedFolders.add(p));
+  refreshFileTree();
+});
+document.getElementById('tree-collapse-all').addEventListener('click', () => {
+  expandedFolders.clear();
+  refreshFileTree();
+});
+
+async function loadGraph() {
+  try {
+    nodeDetailCache.clear();
+    clearPin();
+    const data = await (await fetch('/api/graph?limit=400')).json();
+    graphEdges = data.edges || [];
+    const w = canvas.width, h = canvas.height;
+    graphNodes = (data.nodes || []).map(n => ({
+      ...n,
+      x: Math.random() * (w - 60) + 30,
+      y: Math.random() * (h - 60) + 30,
+      vx: 0, vy: 0,
+      r: n.type === 'class' ? 8 : n.type === 'file' ? 7 : 5,
+    }));
+    if (!animating) { animating = true; tick(); }
+  } catch {}
+}
+
+let agentContextData = null;
+let agentContextView = 'tree';
+
+function shortNodeId(id) {
+  if (!id) return '—';
+  if (id.startsWith('file:')) return id.slice(5).split('/').pop();
+  if (id.startsWith('module:')) return id.slice(7);
+  const i = id.lastIndexOf(':');
+  return i >= 0 ? id.slice(i + 1) : id;
+}
+
+function renderCtxNode(key, value, depth = 0, path = '') {
+  const id = path || key;
+  if (value === null || value === undefined) {
+    return `<div class="ctx-node"><div class="ctx-row"><span class="ctx-chevron leaf">▶</span><span class="ctx-key">${escHtml(key)}:</span><span class="ctx-val muted">null</span></div></div>`;
+  }
+  if (typeof value !== 'object' || (Array.isArray(value) && value.length === 0)) {
+    const display = Array.isArray(value) ? '[]' : String(value);
+    return `<div class="ctx-node"><div class="ctx-row"><span class="ctx-chevron leaf">▶</span><span class="ctx-key">${escHtml(key)}:</span><span class="ctx-val">${escHtml(display)}</span></div></div>`;
+  }
+  if (Array.isArray(value)) {
+    const open = depth < 2 ? ' open' : '';
+    const kids = value.map((item, i) => {
+      if (item && typeof item === 'object') {
+        const label = item.name || item.label || item.target_label || item.from_symbol || item.module || `#${i}`;
+        return renderCtxNode(String(label), item, depth + 1, `${id}[${i}]`);
+      }
+      return renderCtxNode(`[${i}]`, item, depth + 1, `${id}[${i}]`);
+    }).join('');
+    return `<div class="ctx-node" data-path="${escHtml(id)}">
+      <div class="ctx-row" data-toggle="${escHtml(id)}">
+        <span class="ctx-chevron">${open ? '▼' : '▶'}</span>
+        <span class="ctx-key">${escHtml(key)}</span><span class="ctx-badge">${value.length}</span>
+      </div>
+      <div class="ctx-children${open}">${kids}</div>
+    </div>`;
+  }
+  const keys = Object.keys(value);
+  const open = depth < 1 ? ' open' : '';
+  const kids = keys.map(k => renderCtxNode(k, value[k], depth + 1, `${id}.${k}`)).join('');
+  return `<div class="ctx-node" data-path="${escHtml(id)}">
+    <div class="ctx-row" data-toggle="${escHtml(id)}">
+      <span class="ctx-chevron">${open ? '▼' : '▶'}</span>
+      <span class="ctx-key">${escHtml(key)}</span>${keys.length ? `<span class="ctx-badge">${keys.length}</span>` : ''}
+    </div>
+    <div class="ctx-children${open}">${kids}</div>
+  </div>`;
+}
+
+function renderConnectionsSection(conn) {
+  if (!conn?.edges?.length) {
+    return '<div class="ctx-empty" style="padding:4px 8px">No graph edges in neighborhood yet.</div>';
+  }
+  const byType = {};
+  for (const e of conn.edges) {
+    const t = e.type || e.edge_type || 'link';
+    if (!byType[t]) byType[t] = [];
+    byType[t].push(e);
+  }
+  const nodeMap = Object.fromEntries((conn.nodes || []).map(n => [n.id, n]));
+  let html = '';
+  for (const [type, edges] of Object.entries(byType).sort()) {
+    const grouped = Object.fromEntries(
+      edges.slice(0, 30).map((e, i) => {
+        const fromLabel = nodeMap[e.from]?.label || shortNodeId(e.from);
+        const toLabel = nodeMap[e.to]?.label || shortNodeId(e.to);
+        return [`${fromLabel} → ${toLabel}`, { from_id: e.from, to_id: e.to, edge: type }];
+      })
+    );
+    html += renderCtxNode(`${type} (${edges.length})`, grouped, 1, `conn.${type}`);
+  }
+  return html;
+}
+
+function renderAgentContextTree(data) {
+  if (data.error) {
+    return `<div class="ctx-empty" style="color:var(--red)">${escHtml(data.error)}</div>`;
+  }
+  if (data.items) {
+    return renderCtxNode('agent_payload', data, 0, 'payload');
+  }
+  const rel = data.path_relative || data.path || 'file';
+  let html = '';
+  html += renderCtxNode('file', {
+    path: rel,
+    absolute: data.path,
+    what: data.summary?.what || 'Python source file',
+    language: data.summary?.language,
+    classes: data.summary?.class_count,
+    functions: data.summary?.function_count,
+  }, 0, 'file');
+  if (data.summary) {
+    const s = { ...data.summary };
+    delete s.id;
+    html += renderCtxNode('summary', s, 0, 'summary');
+  }
+  if (data.metadata) {
+    const meta = data.metadata;
+    if (meta.classes?.length) {
+      html += renderCtxNode('classes', Object.fromEntries(
+        meta.classes.map(c => [c.name, {
+          line: c.line_start,
+          docstring: c.docstring ? String(c.docstring).slice(0, 120) : null,
+          methods: (c.methods || []).map(m => m.name),
+          bases: c.bases,
+        }])
+      ), 0, 'classes');
+    }
+    if (meta.functions?.length) {
+      html += renderCtxNode('functions', Object.fromEntries(
+        meta.functions.map(f => [f.name, { line: f.line_start, async: f.is_async, returns: f.returns }])
+      ), 0, 'functions');
+    }
+    if (meta.imports?.length) {
+      html += renderCtxNode('imports', meta.imports.map(i => ({
+        module: i.source_module || i.name,
+        name: i.name,
+        line: i.line,
+      })), 0, 'imports');
+    }
+  }
+  if (data.connections) {
+    const conn = data.connections;
+    html += `<div class="ctx-node" data-path="connections">
+      <div class="ctx-row" data-toggle="connections">
+        <span class="ctx-chevron open">▼</span>
+        <span class="ctx-key">connections</span>
+        <span class="ctx-badge">${conn.edges?.length || 0} edges · ${conn.nodes?.length || 0} nodes</span>
+      </div>
+      <div class="ctx-children open">
+        ${renderCtxNode('root', shortNodeId(conn.root), 1, 'connections.root')}
+        ${renderConnectionsSection(conn)}
+      </div>
+    </div>`;
+  }
+  return html || '<div class="ctx-empty">No context for this file.</div>';
+}
+
+function paintAgentContext() {
+  const el = document.getElementById('agent-context');
+  if (agentContextView === 'raw') {
+    el.className = 'raw-mode';
+    el.textContent = agentContextData
+      ? JSON.stringify(agentContextData, null, 2)
+      : 'Select a file…';
+    return;
+  }
+  el.className = 'ctx-tree';
+  el.innerHTML = agentContextData
+    ? renderAgentContextTree(agentContextData)
+    : '<div class="ctx-empty">Select a file to see indexed metadata and graph connections.</div>';
+}
+
+document.getElementById('agent-context').addEventListener('click', e => {
+  const row = e.target.closest('[data-toggle]');
+  if (!row) return;
+  const node = row.closest('.ctx-node');
+  const ch = node?.querySelector(':scope > .ctx-children');
+  const chev = row.querySelector('.ctx-chevron');
+  if (!ch || !chev || chev.classList.contains('leaf')) return;
+  ch.classList.toggle('open');
+  chev.textContent = ch.classList.contains('open') ? '▼' : '▶';
+});
+
+document.getElementById('ctx-view-tree').addEventListener('click', () => {
+  agentContextView = 'tree';
+  document.getElementById('ctx-view-tree').classList.add('active');
+  document.getElementById('ctx-view-raw').classList.remove('active');
+  paintAgentContext();
+});
+document.getElementById('ctx-view-raw').addEventListener('click', () => {
+  agentContextView = 'raw';
+  document.getElementById('ctx-view-raw').classList.add('active');
+  document.getElementById('ctx-view-tree').classList.remove('active');
+  paintAgentContext();
+});
+
+async function loadAgentContext(path) {
+  let label = path;
+  if (repoPath && path.startsWith(repoPath)) {
+    label = path.slice(repoPath.length).replace(/^\//, '');
+  } else {
+    label = path.split('/').pop();
+  }
+  document.getElementById('ctx-label').textContent = label;
+  try {
+    agentContextData = await (await fetch(`/api/agent-context?path=${encodeURIComponent(path)}&depth=2`)).json();
+    paintAgentContext();
+  } catch (e) {
+    agentContextData = { error: String(e) };
+    paintAgentContext();
+  }
+}
+
+function selectFile(path) {
+  selectedPath = path;
+  const rel = repoPath && path.startsWith(repoPath)
+    ? path.slice(repoPath.length).replace(/^\//, '')
+    : path;
+  expandAncestors(rel);
+  refreshFileTree();
+  loadAgentContext(path);
+  const node = graphNodes.find(n => n.file === path || n.id === `file:${path}`);
+  if (node) { node.x = canvas.width / 2; node.y = canvas.height / 2; }
+}
+
+function canvasCoords(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  return {
+    x: (e.clientX - rect.left) * scaleX,
+    y: (e.clientY - rect.top) * scaleY,
+    left: e.clientX - rect.left,
+    top: e.clientY - rect.top,
+  };
+}
+
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  const cx = x1 + t * dx, cy = y1 + t * dy;
+  return Math.hypot(px - cx, py - cy);
+}
+
+function hitTestNode(mx, my) {
+  let found = null;
+  let best = Infinity;
+  for (const n of graphNodes) {
+    const d = Math.hypot(n.x - mx, n.y - my);
+    const hit = n.r + 10;
+    if (d < hit && d < best) {
+      best = d;
+      found = n;
+    }
+  }
+  return found;
+}
+
+function hitTestEdge(mx, my, byId) {
+  let found = null;
+  let best = Infinity;
+  for (const e of graphEdges) {
+    const a = byId[e.from], b = byId[e.to];
+    if (!a || !b) continue;
+    const d = distToSegment(mx, my, a.x, a.y, b.x, b.y);
+    if (d < 8 && d < best) {
+      best = d;
+      found = e;
+    }
+  }
+  return found;
+}
+
+function relFilePath(file) {
+  if (!file) return '';
+  if (repoPath && file.startsWith(repoPath)) {
+    return file.slice(repoPath.length).replace(/^\//, '');
+  }
+  return file.split('/').pop();
+}
+
+const nodeDetailCache = new Map();
+let hoverFetchTimer = null;
+
+function showTooltip(html, left, top) {
+  tooltipEl.innerHTML = html;
+  tooltipEl.style.display = 'block';
+  const wrap = document.getElementById('graph-wrap');
+  const maxX = wrap.clientWidth - tooltipEl.offsetWidth - 8;
+  const maxY = wrap.clientHeight - tooltipEl.offsetHeight - 8;
+  tooltipEl.style.left = `${Math.max(8, Math.min(left + 12, maxX))}px`;
+  tooltipEl.style.top = `${Math.max(36, Math.min(top + 12, maxY))}px`;
+}
+
+function hideTooltip() {
+  tooltipEl.style.display = 'none';
+  clearTimeout(hoverFetchTimer);
+}
+
+function getPinnedNode() {
+  return pinnedNodeId ? graphNodes.find(n => n.id === pinnedNodeId) : null;
+}
+
+function getPinnedEdge() {
+  if (!pinnedEdgeKey) return null;
+  return graphEdges.find(e => edgeHoverKey(e) === pinnedEdgeKey) || null;
+}
+
+function clearPin() {
+  pinnedNodeId = null;
+  pinnedEdgeKey = null;
+  pinPanelEl.classList.remove('visible');
+  pinPanelEl.innerHTML = '';
+}
+
+async function refreshPinPanel() {
+  if (!pinnedNodeId && !pinnedEdgeKey) {
+    pinPanelEl.classList.remove('visible');
+    return;
+  }
+  pinPanelEl.classList.add('visible');
+  pinPanelEl.innerHTML = '<div class="tt-row" style="color:var(--muted)">Loading…</div>';
+  try {
+    let body = '';
+    let title = '';
+    if (pinnedNodeId) {
+      const d = await fetchNodeDetail(pinnedNodeId);
+      if (!pinnedNodeId) return;
+      title = d.name || pinnedNodeId;
+      body = formatNodeDetail(d);
+    } else {
+      const edge = getPinnedEdge();
+      if (!edge || !pinnedEdgeKey) return;
+      const d = await fetchEdgeDetail(edge);
+      if (!pinnedEdgeKey) return;
+      title = d.edge_type || 'edge';
+      body = formatEdgeDetail(d);
+    }
+    pinPanelEl.innerHTML =
+      `<div class="pin-header"><span>◉ ${escHtml(title)}</span>` +
+      `<button type="button" class="pin-close" title="Unpin">×</button></div>${body}` +
+      `<div class="tt-row" style="color:var(--muted);margin-top:6px">Pinned — click same node/edge or × to unpin</div>`;
+    pinPanelEl.querySelector('.pin-close')?.addEventListener('click', clearPin);
+  } catch {
+    pinPanelEl.innerHTML = '<div class="tt-row" style="color:var(--red)">Could not load pinned details</div>';
+  }
+}
+
+async function togglePinNode(node, left, top) {
+  pinnedTooltipPos = { left, top };
+  if (pinnedNodeId === node.id) {
+    clearPin();
+    hideTooltip();
+    return;
+  }
+  pinnedNodeId = node.id;
+  pinnedEdgeKey = null;
+  hideTooltip();
+  await refreshPinPanel();
+  if (node.file && node.file !== selectedPath) selectFile(node.file);
+}
+
+async function togglePinEdge(edge, left, top) {
+  const key = edgeHoverKey(edge);
+  pinnedTooltipPos = { left, top };
+  if (pinnedEdgeKey === key) {
+    clearPin();
+    hideTooltip();
+    return;
+  }
+  pinnedEdgeKey = key;
+  pinnedNodeId = null;
+  hideTooltip();
+  await refreshPinPanel();
+}
+
+function ttList(title, items, render, max = 8) {
+  if (!items?.length) return '';
+  return `<div class="tt-section">${title}</div>` +
+    items.slice(0, max).map(render).join('');
+}
+
+function formatNodeDetail(d) {
+  let html = `<div class="tt-title">${escHtml(d.name || d.id)}</div>`;
+  html += `<div class="tt-row">What: <span>${escHtml(d.what || d.kind)}</span></div>`;
+  if (d.kind) html += `<div class="tt-row">Kind: <span>${escHtml(d.kind)}</span></div>`;
+  if (d.file_relative) html += `<div class="tt-row">File: <span>${escHtml(d.file_relative)}</span></div>`;
+  if (d.line) html += `<div class="tt-row">Line: <span>${d.line}</span></div>`;
+  if (d.returns) html += `<div class="tt-row">Returns: <span>${escHtml(d.returns)}</span></div>`;
+  if (d.docstring) html += `<div class="tt-desc">${escHtml(d.docstring)}</div>`;
+  html += ttList('Called by', d.callers, c =>
+    `<div class="tt-item"><span>${escHtml(c.from_symbol)}</span> — ${escHtml(c.from_file_relative || c.from_file)}:${c.line}</div>`
+  );
+  html += ttList('Imports (this file)', d.imports, i =>
+    `<div class="tt-item"><span>${escHtml(i.module || i.name)}</span>${i.line ? ` <span style="color:var(--muted)">:${i.line}</span>` : ''}</div>`
+  );
+  html += ttList('Imported by', d.imported_by, i =>
+    `<div class="tt-item">${escHtml(i.file_relative || i.file)}</div>`
+  );
+  html += ttList('Calls', d.calls, c =>
+    `<div class="tt-item">→ <span>${escHtml(c.target_label)}</span></div>`
+  );
+  return html;
+}
+
+function formatEdgeDetail(d) {
+  let html = `<div class="tt-title">${escHtml(d.edge_type)} relationship</div>`;
+  html += `<div class="tt-desc">${escHtml(d.description || '')}</div>`;
+  html += `<div class="tt-row">From: <span>${escHtml(d.from?.name)}</span> <span style="color:var(--muted)">(${escHtml(d.from?.kind)})</span></div>`;
+  html += `<div class="tt-row">To: <span>${escHtml(d.to?.name)}</span> <span style="color:var(--muted)">(${escHtml(d.to?.kind)})</span></div>`;
+  return html;
+}
+
+async function fetchNodeDetail(nodeId) {
+  if (nodeDetailCache.has(nodeId)) return nodeDetailCache.get(nodeId);
+  const r = await fetch(`/api/graph/node?node_id=${encodeURIComponent(nodeId)}`);
+  const d = await r.json();
+  nodeDetailCache.set(nodeId, d);
+  return d;
+}
+
+async function fetchEdgeDetail(edge) {
+  const key = `e:${edge.from}:${edge.to}:${edge.type}`;
+  if (nodeDetailCache.has(key)) return nodeDetailCache.get(key);
+  const q = new URLSearchParams({ from_id: edge.from, to_id: edge.to, edge_type: edge.type });
+  const r = await fetch(`/api/graph/edge?${q}`);
+  const d = await r.json();
+  nodeDetailCache.set(key, d);
+  return d;
+}
+
+function edgeHoverKey(edge) {
+  return edge ? `${edge.from}:${edge.to}:${edge.type}` : '';
+}
+
+function scheduleRichTooltip(kind, id, left, top, loader) {
+  showTooltip('<div class="tt-row" style="color:var(--muted)">Loading details…</div>', left, top);
+  clearTimeout(hoverFetchTimer);
+  hoverFetchTimer = setTimeout(async () => {
+    const stillHover = kind === 'node'
+      ? hoverNode?.id === id
+      : hoverEdge && edgeHoverKey(hoverEdge) === id;
+    if (!stillHover) return;
+    try {
+      const d = await loader();
+      const stillAfter = kind === 'node'
+        ? hoverNode?.id === id
+        : hoverEdge && edgeHoverKey(hoverEdge) === id;
+      if (!stillAfter) return;
+      showTooltip(kind === 'node' ? formatNodeDetail(d) : formatEdgeDetail(d), left, top);
+    } catch {
+      showTooltip('<div class="tt-row" style="color:var(--red)">Could not load details</div>', left, top);
+    }
+  }, 100);
+}
+
+function updateGraphHover(e) {
+  if (dragging) {
+    hoverNode = null;
+    hoverEdge = null;
+    return;
+  }
+  const { x, y, left, top } = canvasCoords(e);
+  mouseX = x;
+  mouseY = y;
+  const byId = Object.fromEntries(graphNodes.map(n => [n.id, n]));
+  const node = hitTestNode(x, y);
+  const edge = node ? null : hitTestEdge(x, y, byId);
+
+  hoverNode = node;
+  hoverEdge = edge;
+
+  canvas.classList.toggle('hover-node', !!node);
+  canvas.classList.toggle('hover-edge', !!edge);
+  canvas.classList.toggle('grabbing', false);
+
+  if (node) {
+    scheduleRichTooltip('node', node.id, left, top, () => fetchNodeDetail(node.id));
+  } else if (edge) {
+    scheduleRichTooltip('edge', edgeHoverKey(edge), left, top, () => fetchEdgeDetail(edge));
+  } else {
+    hideTooltip();
+  }
+}
+
+let animating = false;
+function tick() {
+  const w = canvas.width, h = canvas.height;
+  const byId = Object.fromEntries(graphNodes.map(n => [n.id, n]));
+
+  graphNodes.forEach((a, i) => {
+    graphNodes.forEach((b, j) => {
+      if (i >= j) return;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const dist = Math.max(Math.hypot(dx, dy), 1);
+      const repulse = 120 / dist;
+      a.vx -= (dx / dist) * repulse * 0.02;
+      a.vy -= (dy / dist) * repulse * 0.02;
+      b.vx += (dx / dist) * repulse * 0.02;
+      b.vy += (dy / dist) * repulse * 0.02;
+    });
+  });
+
+  graphEdges.forEach(e => {
+    const a = byId[e.from], b = byId[e.to];
+    if (!a || !b) return;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const dist = Math.max(Math.hypot(dx, dy), 1);
+    const pull = (dist - 80) * 0.003;
+    a.vx += (dx / dist) * pull;
+    a.vy += (dy / dist) * pull;
+    b.vx -= (dx / dist) * pull;
+    b.vy -= (dy / dist) * pull;
+  });
+
+  graphNodes.forEach(n => {
+    if (dragging === n) return;
+    n.vx *= 0.85; n.vy *= 0.85;
+    n.x += n.vx; n.y += n.vy;
+    n.x = Math.max(15, Math.min(w - 15, n.x));
+    n.y = Math.max(15, Math.min(h - 15, n.y));
+  });
+
+  ctx.clearRect(0, 0, w, h);
+
+  const TYPE_COLORS = { file: '#d29922', class: '#58a6ff', method: '#3fb950', function: '#3fb950', module: '#8b949e' };
+
+  graphEdges.forEach(e => {
+    const a = byId[e.from], b = byId[e.to];
+    if (!a || !b) return;
+    const pinNode = getPinnedNode();
+    const isPinned = pinnedEdgeKey && edgeHoverKey(e) === pinnedEdgeKey;
+    const isHover = hoverEdge === e && !isPinned;
+    const isPinnedRelated = pinNode && (e.from === pinNode.id || e.to === pinNode.id);
+    const isHoverRelated = hoverNode && hoverNode.id !== pinnedNodeId &&
+      (e.from === hoverNode.id || e.to === hoverNode.id);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = EDGE_COLORS[e.type] || '#484f58';
+    ctx.globalAlpha = (isPinned || isHover) ? 1 : (isPinnedRelated || isHoverRelated) ? 0.85 : 0.35;
+    ctx.lineWidth = (isPinned || isHover) ? 3.5 : (isPinnedRelated || isHoverRelated) ? 2.5 : (e.type === 'contains' ? 1 : 1.5);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  });
+
+  graphNodes.forEach(n => {
+    const sel = selectedPath && (n.file === selectedPath || n.id === `file:${selectedPath}`);
+    const isPinned = pinnedNodeId === n.id;
+    const isHover = hoverNode === n && !isPinned;
+    const pinEdge = getPinnedEdge();
+    const isPinnedNeighbor = pinEdge && (pinEdge.from === n.id || pinEdge.to === n.id);
+    const isHoverNeighbor = hoverEdge && edgeHoverKey(hoverEdge) !== pinnedEdgeKey &&
+      (hoverEdge.from === n.id || hoverEdge.to === n.id);
+    const radius = n.r + (sel ? 2 : 0) + (isPinned ? 5 : isHover ? 4 : (isPinnedNeighbor || isHoverNeighbor) ? 2 : 0);
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = TYPE_COLORS[n.type] || '#8b949e';
+    ctx.fill();
+    if (isPinned) {
+      ctx.strokeStyle = '#58a6ff';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+    if (isHover) {
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    } else if (sel && !isPinned) {
+      ctx.strokeStyle = '#58a6ff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    const labelNode = isHover ? n : (isPinned ? n : null);
+    if (labelNode?.label) {
+      ctx.fillStyle = isPinned ? '#58a6ff' : '#e6edf3';
+      ctx.font = '11px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(labelNode.label).slice(0, 22), n.x, n.y - radius - 6);
+    }
+  });
+
+  requestAnimationFrame(tick);
+}
+
+canvas.addEventListener('mousedown', e => {
+  const { x, y, left, top } = canvasCoords(e);
+  const byId = Object.fromEntries(graphNodes.map(n => [n.id, n]));
+  const node = hitTestNode(x, y);
+  const edge = node ? null : hitTestEdge(x, y, byId);
+  dragging = node;
+  dragStart = { x, y, left, top, node, edge };
+  didDragMove = false;
+  if (dragging) canvas.classList.add('grabbing');
+});
+function onGraphPointerMove(e) {
+  if (dragging && dragStart) {
+    const { x, y } = canvasCoords(e);
+    if (Math.hypot(x - dragStart.x, y - dragStart.y) > 4) didDragMove = true;
+    dragging.x = x;
+    dragging.y = y;
+    dragging.vx = 0;
+    dragging.vy = 0;
+    return;
+  }
+  updateGraphHover(e);
+}
+canvas.addEventListener('mousemove', onGraphPointerMove);
+graphWrapEl.addEventListener('mousemove', e => {
+  if (e.target === canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+    onGraphPointerMove(e);
+  }
+});
+function onGraphPointerLeave() {
+  clearTimeout(hoverFetchTimer);
+  hoverNode = null;
+  hoverEdge = null;
+  hideTooltip();
+  canvas.classList.remove('hover-node', 'hover-edge', 'grabbing');
+}
+
+graphWrapEl.addEventListener('mouseleave', onGraphPointerLeave);
+window.addEventListener('mouseup', e => {
+  if (dragStart && !didDragMove) {
+    const rect = canvas.getBoundingClientRect();
+    const left = e.clientX - rect.left;
+    const top = e.clientY - rect.top;
+    if (dragStart.node) {
+      togglePinNode(dragStart.node, left, top);
+    } else if (dragStart.edge) {
+      togglePinEdge(dragStart.edge, left, top);
+    }
+  }
+  dragging = null;
+  dragStart = null;
+  didDragMove = false;
+  canvas.classList.remove('grabbing');
+});
+
+connect();
+setInterval(fetchStatus, 15000);
+</script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+[project]
+# Set by `cortex init` — name of the repo you are watching
+name = "my-project"
+# Directory to index (relative to this cortex.toml file)
+repo_path = "."
+
+[daemon]
+port = 7070
+log_level = "info"
+pid_file = ".cortex/cortex.pid"
+
+[skills]
+active = ["python"]
+
+[watcher]
+debounce_ms = 300
+ignore = [
+  "node_modules",
+  ".git",
+  "__pycache__",
+  "*.pyc",
+  ".venv",
+  "dist",
+  "build",
+  ".cortex"
+]
+
+[storage]
+metadata_db = ".cortex/metadata.db"
+graph_db    = ".cortex/graph/"
+vector_db   = ".cortex/vectors/"
+
+[retrieval]
+default_token_budget = 8000
+semantic_fallback    = true
+
+[mcp]
+transport = "stdio"
