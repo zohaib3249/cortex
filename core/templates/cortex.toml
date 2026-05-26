@@ -25,6 +25,12 @@ ignore = [
   ".venv",
   "dist",
   "build",
+  ".next",
+  ".nuxt",
+  "out",
+  ".cache",
+  "coverage",
+  "target",
   ".cortex",
   ".cortex/**",
 ]

@@ -31,6 +31,11 @@ class GraphEngine:
         self._storage.initialize()
         logger.info("graph engine initialized")
 
+    def reset_for_reindex(self) -> None:
+        """Empty graph before a full reindex (much faster than updating a loaded snapshot)."""
+        self._storage.reset_for_reindex()
+        logger.info("graph engine ready for reindex")
+
     def get_neighbors(self, node_id: str, depth: int = 2, direction: str = "both") -> GraphResult:
         return self._storage.neighbors(node_id, depth=depth, direction=direction)
 

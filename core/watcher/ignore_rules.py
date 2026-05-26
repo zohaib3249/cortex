@@ -22,6 +22,17 @@ from pathlib import Path
 from typing import Iterator
 
 
+# Directory names skipped anywhere in the tree (fast prune during os.walk).
+SKIP_DIR_NAMES = frozenset({
+    ".cortex", ".git", ".github", "node_modules", "__pycache__", ".venv", "venv", ".venv",
+    "dist", "build", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache",
+    "out", ".output", ".cache", "coverage", "htmlcov", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".tox", ".eggs", ".yarn", ".pnpm-store", ".npm", "bower_components",
+    "target", "Pods", "DerivedData", "vendor", ".gradle", ".idea", ".vscode",
+    "storybook-static", ".docusaurus", ".vercel", ".netlify", "tmp", "temp",
+    ".claude", ".cursor", "cortex.egg-info",
+})
+
 DEFAULT_IGNORE = [
     ".cortex",
     ".cortex/**",
@@ -29,9 +40,12 @@ DEFAULT_IGNORE = [
     "node_modules/**",
     ".git",
     ".git/**",
+    ".github",
+    ".github/**",
     "__pycache__",
     "__pycache__/**",
     "*.pyc",
+    "*.pyo",
     ".venv",
     ".venv/**",
     "venv",
@@ -42,6 +56,8 @@ DEFAULT_IGNORE = [
     "build/**",
     "*.egg-info",
     "*.egg-info/**",
+    "cortex.egg-info",
+    "cortex.egg-info/**",
     ".mypy_cache",
     ".mypy_cache/**",
     ".pytest_cache",
@@ -51,15 +67,72 @@ DEFAULT_IGNORE = [
     ".tox",
     ".tox/**",
     "htmlcov",
+    "htmlcov/**",
     "coverage",
+    "coverage/**",
     ".coverage",
+    ".nyc_output",
+    ".nyc_output/**",
+    ".next",
+    ".next/**",
+    ".nuxt",
+    ".nuxt/**",
+    ".svelte-kit",
+    ".svelte-kit/**",
+    ".turbo",
+    ".turbo/**",
+    ".parcel-cache",
+    ".parcel-cache/**",
+    "out",
+    "out/**",
+    ".output",
+    ".output/**",
+    ".cache",
+    ".cache/**",
+    ".yarn",
+    ".yarn/**",
+    ".pnpm-store",
+    ".pnpm-store/**",
+    ".npm",
+    ".npm/**",
+    "bower_components",
+    "bower_components/**",
+    "storybook-static",
+    "storybook-static/**",
+    ".docusaurus",
+    ".docusaurus/**",
+    ".vercel",
+    ".vercel/**",
+    ".netlify",
+    ".netlify/**",
+    "target",
+    "target/**",
+    "Pods",
+    "Pods/**",
+    "DerivedData",
+    "DerivedData/**",
+    "vendor",
+    "vendor/**",
+    ".gradle",
+    ".gradle/**",
+    ".idea",
+    ".idea/**",
+    ".vscode",
+    ".vscode/**",
+    "tmp",
+    "tmp/**",
+    "temp",
+    "temp/**",
     ".claude",
     ".claude/**",
     ".cursor",
     ".cursor/**",
     ".cursorignore",
     ".cursorignore/**",
-    ".cursorignore",
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+    "*.bundle.js",
 ]
 
 WATCHED_EXTENSIONS = {".py", ".js", ".ts", ".tsx", ".jsx"}
@@ -224,6 +297,8 @@ class IgnoreRules:
 
             kept_dirs: list[str] = []
             for d in dirnames:
+                if d in SKIP_DIR_NAMES:
+                    continue
                 child = root / d
                 if self.should_ignore_dir(child):
                     continue

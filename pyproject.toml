@@ -40,3 +40,6 @@ core = [
     "storage/schema/*.sql",
     "dashboard/*",
 ]
+skills = [
+    "*/prompts/*.md",
+]

@@ -38,9 +38,26 @@ def _ensure_cortexignore(project_root: Path) -> None:
         console.print(f"[yellow]could not create {path}[/yellow]")
 
 
-@click.group()
-def main():
+@click.group(invoke_without_command=True)
+@click.pass_context
+def main(ctx):
     """Cortex — Semantic infrastructure for AI coding agents."""
+    if ctx.invoked_subcommand is None:
+        if len(sys.argv) > 1:
+            return
+        from cortex.shell import run_shell
+
+        run_shell()
+        ctx.exit()
+
+
+@main.command("shell")
+@click.option("--config", default=None, help="Path to cortex.toml")
+def shell_cmd(config):
+    """Interactive shell (filesystem + cortex commands). Same as running ``cortex`` alone."""
+    from cortex.shell import run_shell
+
+    run_shell(config)
 
 
 @main.command()
@@ -698,56 +715,96 @@ main.add_command(skills)
 
 @main.command("reindex")
 @click.option("--full", is_flag=True, default=False)
+@click.option("--workers", default=0, type=int, help="Parallel workers (0 = auto)")
+@click.option("--with-skills", is_flag=True, default=False, help="Run skill watchers after core index (slower)")
 @click.option("--config", default=None)
-def reindex(full, config):
+def reindex(full, workers, with_skills, config):
     """Reindex the repository."""
     cfg = _load_config(config)
     _setup_logging(cfg.daemon.log_level)
 
     sys.path.insert(0, str(Path(__file__).parent.parent))
     from core.storage.storage_manager import StorageManager
-    from core.parser.parser_engine import ParserEngine
     from core.metadata.metadata_engine import MetadataEngine
     from core.graph.graph_engine import GraphEngine
     from core.parser.language_registry import language_for
     from core.watcher.ignore_rules import IgnoreRules
 
+    def _progress(msg: str) -> None:
+        console.print(msg)
+
     async def run():
-        from core.skill_loader.skill_loader import SkillLoader
-        from core.skill_loader.loader_core import LoaderCore
         from core.watcher.change_event import ChangeEvent, ChangeType
         from core.watcher.dispatcher import get_registry
 
+        _progress("[dim]Opening storage…[/dim]")
         storage = StorageManager(cfg.storage)
-        await storage.initialize()
-        graph = GraphEngine(cfg.storage)
-        graph.initialize()
-        core = LoaderCore(cfg, storage, graph)
-        skill_loader = SkillLoader(cfg.skills, core)
-        await skill_loader.load_all()
-        parser = ParserEngine()
-        meta_engine = MetadataEngine(storage, graph)
-        ignore = IgnoreRules(cfg.watcher.ignore, cfg.repo_path)
+        try:
+            await storage.initialize()
+        except Exception as e:
+            if "locked" in str(e).lower():
+                console.print(f"[red]Cannot open index database[/red]\n{e}")
+                console.print(
+                    "[dim]Tip: run [cyan].venv/bin/cortex stop[/cyan], disable Cortex MCP in Cursor, "
+                    "then [cyan].venv/bin/cortex reindex[/cyan][/dim]"
+                )
+                return
+            raise
 
-        repo = cfg.repo_path
+        _progress("[dim]Preparing empty graph for reindex…[/dim]")
+        graph = GraphEngine(cfg.storage)
+        graph.reset_for_reindex()
+
+        meta_engine = MetadataEngine(storage, graph)
+
+        _progress("[dim]Scanning files…[/dim]")
+        ignore = IgnoreRules(cfg.watcher.ignore, cfg.repo_path)
         files = [
             p for p in ignore.iter_indexable_files()
             if language_for(p) is not None
         ]
         if full:
             console.print("[yellow]Full reindex — processing all files[/yellow]")
-        console.print(f"Indexing {len(files)} files (skills: {', '.join(cfg.skills) or 'none'})...")
-        for f in files:
-            result = parser.parse(f)
-            if result:
-                meta_engine.process(result)
-            await get_registry().dispatch(
-                ChangeEvent(path=f.resolve(), type=ChangeType.MODIFIED)
-            )
+
+        worker_count = workers if workers > 0 else None
+        active_skills = ", ".join(cfg.skills) if cfg.skills else "none"
+        console.print(
+            f"Indexing {len(files)} files "
+            f"(workers: {worker_count or 'auto'}, "
+            f"skills: {active_skills if with_skills else 'core only — use --with-skills for framework index'})…"
+        )
+
+        from core.indexing.reindex_runner import run_parallel_reindex
+
+        indexed, errors = run_parallel_reindex(
+            files,
+            cfg.repo_path,
+            meta_engine,
+            workers=worker_count,
+            emit=_progress,
+        )
+
+        if with_skills and cfg.skills:
+            from core.skill_loader.skill_loader import SkillLoader
+            from core.skill_loader.loader_core import LoaderCore
+
+            _progress("Loading skill modules…")
+            core = LoaderCore(cfg, storage, graph)
+            skill_loader = SkillLoader(cfg.skills, core)
+            await skill_loader.load_all()
+            _progress(f"Running skill watchers ({active_skills})…")
+            for i, f in enumerate(files, 1):
+                await get_registry().dispatch(
+                    ChangeEvent(path=f.resolve(), type=ChangeType.MODIFIED)
+                )
+                if i % 25 == 0 or i == len(files):
+                    _progress(f"  skill pass {i}/{len(files)} files")
+
         stats = storage.stats()
         gstats = graph.stats()
         console.print(
-            f"[green]Done[/green] — {stats['files']} files, {stats['symbols']} symbols, "
+            f"[green]Done[/green] — indexed {indexed} files ({errors} errors), "
+            f"{stats['files']} in DB, {stats['symbols']} symbols, "
             f"{gstats['nodes']} graph nodes, {gstats['edges']} edges"
         )
         storage.stop()
@@ -774,10 +831,9 @@ def serve(config, with_http):
     from core.graph.graph_engine import GraphEngine
     from core.mcp.mcp_server import McpServer
     from core.http.http_server import HttpServer
-    from core.http.port_check import is_cortex_http_running
+    from core.http.port_check import resolve_listen_port
 
-    port = cfg.daemon.port
-    dashboard_url = f"http://127.0.0.1:{port}"
+    preferred = cfg.daemon.port
 
     async def run():
         from core.config_paths import read_active_skills
@@ -803,12 +859,19 @@ def serve(config, with_http):
         http_task: asyncio.Task | None = None
 
         if with_http:
-            if is_cortex_http_running(port):
+            port, port_status = resolve_listen_port(preferred)
+            if port_status == "cortex_running":
                 logging.getLogger(__name__).info(
-                    "HTTP already running at %s (cortex start) — MCP only in this process",
-                    dashboard_url,
+                    "HTTP already running at http://127.0.0.1:%s (cortex start) — MCP only in this process",
+                    port,
                 )
             else:
+                if port_status == "fallback":
+                    logging.getLogger(__name__).warning(
+                        "Port %s in use; dashboard will use http://127.0.0.1:%s",
+                        preferred,
+                        port,
+                    )
                 http_server = HttpServer(
                     port=port,
                     storage=storage,
@@ -816,9 +879,11 @@ def serve(config, with_http):
                     graph_engine=graph,
                     repo_path=cfg.repo_path,
                     project_name=cfg.project_name,
+                    watcher_ignore=cfg.watcher.ignore,
+                    active_skills=cfg.skills,
+                    config_path=cfg.config_path,
                 )
                 http_task = asyncio.create_task(http_server.run(), name="cortex-http")
-                logging.getLogger(__name__).info("dashboard: %s", dashboard_url)
 
         async def on_config_change() -> None:
             active = read_active_skills(cfg.project_root)

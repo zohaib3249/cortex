@@ -15,6 +15,19 @@ logger = logging.getLogger(__name__)
 class SymbolRepository:
     def __init__(self, db: SqliteAdapter):
         self._db = db
+        self._defer_commit = False
+
+    def begin_batch(self) -> None:
+        self._defer_commit = True
+
+    def end_batch(self) -> None:
+        if self._defer_commit:
+            self._defer_commit = False
+            self._db.commit()
+
+    def _maybe_commit(self) -> None:
+        if not self._defer_commit:
+            self._db.commit()
 
     def upsert_file_metadata(self, meta: FileMetadata) -> None:
         path_str = str(meta.path)
@@ -34,7 +47,7 @@ class SymbolRepository:
         self._db.execute("DELETE FROM constants WHERE file_id=?", (file_id,))
 
         for cls in meta.classes:
-            self._db.execute(
+            cur = self._db.execute(
                 "INSERT INTO classes (file_id, name, line_start, line_end, bases, docstring, decorators)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -42,7 +55,7 @@ class SymbolRepository:
                     json.dumps(cls.bases), cls.docstring, json.dumps(cls.decorators),
                 ),
             )
-            class_id = self._db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            class_id = cur.lastrowid
 
             for method in cls.methods:
                 self._insert_method(file_id, class_id, cls.name, method)
@@ -58,7 +71,7 @@ class SymbolRepository:
             "INSERT INTO constants (file_id, name, line, value_repr) VALUES (?,?,?,?)",
             [(file_id, c.name, c.line, c.value_repr) for c in meta.constants],
         )
-        self._db.commit()
+        self._maybe_commit()
 
     def _insert_method(self, file_id: int, class_id: int | None, class_name: str | None, method: MethodMeta) -> None:
         self._db.execute(
@@ -83,7 +96,7 @@ class SymbolRepository:
             (path_str, path_str),
         )
         self._db.execute("DELETE FROM files WHERE path=?", (path_str,))
-        self._db.commit()
+        self._maybe_commit()
 
     def sync_refs(self, meta: FileMetadata) -> None:
         path_str = str(meta.path)
@@ -105,7 +118,7 @@ class SymbolRepository:
                 " VALUES (?, ?, ?, ?, ?)",
                 rows,
             )
-        self._db.commit()
+        self._maybe_commit()
 
     def find_symbol(self, name: str, file_path: str | None = None) -> list[dict]:
         results = []

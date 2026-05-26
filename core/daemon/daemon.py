@@ -53,9 +53,8 @@ class CortexDaemon:
             await self._init_http()
             await self._init_mcp()
 
-            logger.info(
-                f"cortexd ready — dashboard: http://localhost:{self.config.daemon.port}"
-            )
+            http_port = getattr(self, "_http_port", self.config.daemon.port)
+            logger.info("cortexd ready — dashboard: http://localhost:%s", http_port)
             asyncio.create_task(
                 self._config_watch_loop(),
                 name="cortex-config-watch",
@@ -111,18 +110,32 @@ class CortexDaemon:
 
     async def _init_http(self) -> None:
         from core.http.http_server import HttpServer
+        from core.http.port_check import find_bindable_port
+
+        port, status = find_bindable_port(self.config.daemon.port)
+        self._http_port = port
+        if status == "fallback":
+            logger.warning(
+                "Configured port %s in use; HTTP server will use %s",
+                self.config.daemon.port,
+                port,
+            )
+
         self._http_server = HttpServer(
-            port=self.config.daemon.port,
+            port=port,
             storage=self._storage_manager,
             skill_loader=self._skill_loader,
             graph_engine=self._graph_engine,
             repo_path=self.config.repo_path,
             project_name=self.config.project_name,
+            watcher_ignore=self.config.watcher.ignore,
+            active_skills=self.config.skills,
+            config_path=self.config.config_path,
         )
         self.supervisor.add("http", self._http_server.run)
         self.shutdown.register("http", self._http_server)
         await self.supervisor.start_all()
-        logger.info(f"http server starting on port {self.config.daemon.port}")
+        logger.info("http server starting on port %s", self._http_port)
 
     async def _reload_runtime_config(self) -> None:
         import tomllib

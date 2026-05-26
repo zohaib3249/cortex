@@ -15,13 +15,20 @@ CORTEXIGNORE_TEMPLATE = """# Cortex ignore — same idea as .gitignore
 #
 # Merged with [watcher].ignore in .cortex/cortex.toml
 
-# Common noise
+# Common noise (also in Cortex built-in defaults)
 node_modules/
 .git/
 .venv/
 venv/
 dist/
 build/
+.next/
+.nuxt/
+.svelte-kit/
+.turbo/
+.parcel-cache/
+out/
+.cache/
 **/__pycache__/
 *.pyc
 *.pyo
@@ -30,6 +37,12 @@ build/
 .ruff_cache/
 .coverage
 htmlcov/
+coverage/
+target/
+vendor/
+*.min.js
+*.min.css
+*.map
 
 # Add your project paths below:
 # apps/legacy/

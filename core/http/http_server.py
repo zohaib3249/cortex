@@ -4,12 +4,25 @@ import logging
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 import uvicorn
 
+from .terminal_runner import run_terminal
+from .db_status import metadata_db_path, probe_sqlite_status
 from .event_bus import get_bus, Event
+from .port_check import find_bindable_port
+from .reindex_service import ReindexService
+from .tool_bridge import (
+    build_tool_registry,
+    fetch_options,
+    format_tool_result,
+    invoke_tool,
+    list_tools_ui,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +48,22 @@ def _edge_description(edge_type: str) -> str:
     }.get(edge_type, f"Relationship: {edge_type}")
 
 
+class _ReindexBody(BaseModel):
+    workers: int = 0
+    full: bool = False
+    with_skills: bool = False
+
+
+class _ToolCallBody(BaseModel):
+    name: str
+    arguments: dict = {}
+
+
+class _CliBody(BaseModel):
+    command: str
+    cwd: str | None = None
+
+
 class HttpServer:
     def __init__(
         self,
@@ -44,16 +73,44 @@ class HttpServer:
         graph_engine=None,
         repo_path: Path | None = None,
         project_name: str = "unnamed",
+        watcher_ignore: list[str] | None = None,
+        active_skills: list[str] | None = None,
+        config_path: Path | None = None,
     ):
+        self._preferred_port = port
         self._port = port
         self._storage = storage
         self._skill_loader = skill_loader
         self._graph = graph_engine
         self._repo_path = Path(repo_path).resolve() if repo_path else Path()
         self._project_name = project_name
+        self._watcher_ignore = watcher_ignore or []
+        self._active_skills = list(
+            active_skills
+            or (getattr(skill_loader, "_active", None) if skill_loader else None)
+            or []
+        )
+        self._config_path = Path(config_path) if config_path else None
+        self._reindex = ReindexService(
+            storage,
+            graph_engine,
+            skill_loader,
+            self._repo_path,
+            watcher_ignore=self._watcher_ignore,
+            active_skills=self._active_skills,
+        )
         self._server: uvicorn.Server | None = None
         self._app = self._build_app()
         self._start_time = time.time()
+
+    def _tool_registry(self):
+        return build_tool_registry(
+            self._storage,
+            self._graph,
+            self._skill_loader,
+            self._repo_path,
+            self._project_name,
+        )
 
     def _resolve_path(self, path: str) -> str:
         p = Path(path)
@@ -99,20 +156,31 @@ class HttpServer:
             allow_headers=["*"],
         )
 
+        dash_dir = _dashboard_dir()
+        if dash_dir.is_dir():
+            app.mount(
+                "/dashboard",
+                StaticFiles(directory=str(dash_dir)),
+                name="dashboard-static",
+            )
+
         @app.get("/")
         async def dashboard():
-            index = _dashboard_dir() / "index.html"
+            index = dash_dir / "index.html"
             if index.exists():
-                return HTMLResponse(index.read_text())
+                return HTMLResponse(index.read_text(encoding="utf-8"))
             return HTMLResponse("<h1>Cortex</h1><p>Dashboard not found.</p>")
 
         @app.get("/api/status")
         async def status():
             stats = self._storage.stats()
             graph_stats = self._graph.stats() if self._graph else {"nodes": 0, "edges": 0}
+            db = probe_sqlite_status(metadata_db_path(self._storage))
             return {
                 "status": "running",
                 "uptime_s": round(time.time() - self._start_time, 1),
+                "port": self._port,
+                "configured_port": self._preferred_port,
                 "project_name": self._project_name,
                 "repo_path": str(self._repo_path),
                 "skills": (
@@ -120,10 +188,82 @@ class HttpServer:
                     if self._skill_loader
                     else []
                 ),
+                "database": db,
+                "reindex": self._reindex.status(),
                 **stats,
                 "graph_nodes": graph_stats.get("nodes", 0),
                 "graph_edges": graph_stats.get("edges", 0),
             }
+
+        @app.get("/api/db/status")
+        async def db_status():
+            return probe_sqlite_status(metadata_db_path(self._storage))
+
+        @app.get("/api/reindex/status")
+        async def reindex_status():
+            return self._reindex.status()
+
+        @app.post("/api/reindex")
+        async def reindex_start(body: _ReindexBody):
+            if self._reindex.running:
+                raise HTTPException(409, "Reindex already running")
+            return await self._reindex.start(
+                workers=body.workers,
+                full=body.full,
+                with_skills=body.with_skills,
+            )
+
+        @app.get("/api/tools")
+        async def tools_list():
+            reg = self._tool_registry()
+            return {"tools": list_tools_ui(reg)}
+
+        @app.get("/api/tools/options")
+        async def tools_options(kind: str, q: str = "", limit: int = 500):
+            if kind not in ("file", "node", "symbol"):
+                raise HTTPException(400, "kind must be file, node, or symbol")
+            return {
+                "kind": kind,
+                "options": fetch_options(
+                    kind,
+                    self._storage,
+                    self._graph,
+                    self._repo_path,
+                    q=q,
+                    limit=limit,
+                ),
+            }
+
+        @app.post("/api/tools/call")
+        async def tools_call(body: _ToolCallBody):
+            reg = self._tool_registry()
+            try:
+                result = await invoke_tool(reg, body.name, body.arguments)
+                return format_tool_result(result)
+            except Exception as e:
+                raise HTTPException(400, str(e)) from e
+
+        @app.post("/api/cli")
+        async def cli_run(body: _CliBody):
+            cmd = (body.command or "").strip()
+            if not cmd:
+                raise HTTPException(400, "Empty command")
+            parts = cmd.split()
+            if parts and parts[0] == "reindex" and self._reindex.running:
+                raise HTTPException(409, "Reindex already running — use Operations panel")
+            try:
+                return await asyncio.to_thread(
+                    run_terminal,
+                    cmd,
+                    body.cwd,
+                    repo_root=self._repo_path,
+                    config_path=self._config_path,
+                    storage=self._storage,
+                )
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+            except Exception as e:
+                raise HTTPException(500, str(e)) from e
 
         @app.get("/api/symbols")
         async def symbols(name: str | None = None, file: str | None = None):
@@ -302,6 +442,15 @@ class HttpServer:
         return app
 
     async def run(self) -> None:
+        port, status = find_bindable_port(self._preferred_port)
+        self._port = port
+        if status == "fallback":
+            logger.warning(
+                "Configured port %s was busy; dashboard listening on http://127.0.0.1:%s",
+                self._preferred_port,
+                port,
+            )
+
         config = uvicorn.Config(
             self._app,
             host="127.0.0.1",
@@ -310,6 +459,7 @@ class HttpServer:
             access_log=False,
         )
         self._server = uvicorn.Server(config)
+        logger.info("dashboard: http://127.0.0.1:%s", self._port)
         await self._server.serve()
 
     def stop(self) -> None:

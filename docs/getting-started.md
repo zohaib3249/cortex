@@ -16,6 +16,8 @@ cortex add cursor     # or: cortex add claude
 
 When Cursor or Claude **connects MCP**, Cortex runs `cortex serve`, which starts the **web dashboard** at `http://127.0.0.1:7070` (or your port in `.cortex/cortex.toml`) automatically.
 
+Use **Operations** in the dashboard for live reindex logs (WebSocket), MCP tool forms with searchable file/node/symbol picks, and a whitelisted CLI runner. See [concurrency.md](concurrency.md) for SQLite locking when multiple processes run.
+
 Optional — background file indexer (watches repo on save):
 
 ```bash
@@ -75,11 +77,29 @@ If you already ran `cortex add cursor` (or `claude`), **`cortex skills add` / `r
 | Skill `prompts/*.md` | Copied as separate `.mdc`/`.md` rule files on sync | Not loaded by the daemon |
 | Live tools | Listed in rules; invoked via MCP | Active after `cortex restart` |
 
+## Interactive shell
+
+Run **`cortex`** with no arguments to open a full-screen terminal (same as `cortex shell`).
+
+Prompt is always:
+
+```text
+cortex /absolute/path/to/current/dir>
+```
+
+- **Filesystem:** `ls`, `cd`, `pwd`, `cat`, `mkdir`, `rm`, `mv`, `cp`, `clear`, `!command`
+- **Cortex:** `status`, `start`, `stop`, `reindex`, `find`, `usages`, `metadata`, `issues`, `dashboard`, …
+
+Classic subcommands still work: `cortex start`, `cortex reindex`, etc.
+
 ## Useful commands
 
 | Command | What |
 |---------|------|
+| `cortex` | Interactive shell |
 | `cortex dashboard` | http://localhost:7070 |
-| `cortex reindex` | Full re-scan |
+| `.venv/bin/cortex reindex` | Full re-scan (use project venv) |
+
+**Database locked?** Stop other Cortex processes first: `cortex stop`, disable Cortex MCP in Cursor, then reindex.
 | `cortex project-context` | Token-sized project overview |
 | `cortex remove cursor` | Undo `cortex add` files |

@@ -276,17 +276,115 @@
       display: flex; gap: 16px; font-size: 11px; color: var(--muted);
     }
     footer span { color: var(--text); }
+    .header-tabs { display: flex; gap: 6px; margin-left: 16px; }
+    .header-tabs button {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      border-radius: 6px; padding: 4px 12px; font-size: 11px; cursor: pointer;
+    }
+    .header-tabs button.active { color: var(--blue); border-color: var(--blue); }
+    .hidden-view { display: none !important; }
+    #view-operations {
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+      height: calc(100vh - 49px);
+    }
+    .ops-tabs { display: flex; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+    .ops-tabs button {
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+      border-radius: 6px; padding: 6px 14px; font-size: 11px; cursor: pointer;
+    }
+    .ops-tabs button.active { color: var(--blue); border-color: var(--blue); }
+    .ops-pane { display: none; flex: 1; flex-direction: column; min-height: 0; padding: 12px 16px; overflow: auto; }
+    .ops-pane.active { display: flex; }
+    .ops-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+    .ops-toolbar label { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .ops-toolbar input[type="number"] {
+      width: 56px; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; padding: 4px 6px; font-size: 11px;
+    }
+    .ops-toolbar button, .ops-actions button {
+      background: var(--blue); border: none; color: #fff; border-radius: 6px;
+      padding: 6px 14px; font-size: 11px; cursor: pointer;
+    }
+    .ops-toolbar button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .ops-actions button.secondary {
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    #reindex-log, #tool-result {
+      flex: 1; min-height: 200px; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, monospace;
+      font-size: 11px; line-height: 1.45; overflow: auto; white-space: pre-wrap;
+    }
+    #reindex-log .reindex-line { padding: 1px 0; }
+    #reindex-log .reindex-line.err { color: var(--red); }
+    #db-status-text { font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+    #db-status-text .ok { color: var(--green); }
+    #db-status-text .warn { color: var(--yellow); }
+    .tool-field { display: block; margin-bottom: 10px; font-size: 11px; }
+    .tool-field span { display: block; color: var(--muted); margin-bottom: 4px; }
+    .tool-field input[type="text"], .tool-field input[type="number"] {
+      width: 100%; max-width: 480px; background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); border-radius: 4px; padding: 6px 8px; font-size: 11px;
+    }
+    .search-select { position: relative; max-width: 480px; }
+    .search-select input {
+      width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; padding: 6px 8px; font-size: 11px;
+    }
+    .search-select-list {
+      display: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 20;
+      max-height: 200px; overflow: auto; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 6px; margin-top: 2px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    }
+    .search-select-list.open { display: block; }
+    .search-select-item {
+      display: block; width: 100%; text-align: left; background: transparent; border: none;
+      color: var(--text); padding: 6px 10px; font-size: 11px; cursor: pointer;
+    }
+    .search-select-item:hover { background: var(--border); }
+    .search-select-item.muted { color: var(--muted); cursor: default; }
+    #tool-select {
+      width: 100%; max-width: 640px; background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 8px 10px; font-size: 12px;
+    }
+    .cli-terminal {
+      flex: 1; display: flex; flex-direction: column; min-height: 280px;
+      background: #0a0e14; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    }
+    #cli-scroll {
+      flex: 1; overflow: auto; padding: 10px 12px; font-family: ui-monospace, monospace;
+      font-size: 12px; line-height: 1.45; color: var(--text); white-space: pre-wrap; word-break: break-word;
+    }
+    #cli-scroll .line-prompt { color: var(--blue); }
+    #cli-scroll .line-err { color: var(--red); }
+    #cli-scroll .line-dim { color: var(--muted); }
+    .cli-input-row {
+      display: flex; align-items: center; flex-wrap: nowrap;
+      padding: 8px 12px; border-top: 1px solid var(--border); background: #0d1117;
+    }
+    #cli-prompt-label {
+      color: var(--blue); font-family: ui-monospace, monospace; font-size: 12px;
+      white-space: nowrap; flex-shrink: 0;
+    }
+    #cli-input {
+      flex: 1; min-width: 0; background: transparent; border: none; outline: none;
+      color: var(--text); font-family: ui-monospace, monospace; font-size: 12px; padding: 0 0 0 6px;
+    }
+    .ops-hint { font-size: 10px; color: var(--muted); margin: 6px 0 10px; }
   </style>
 </head>
 <body>
 <header>
   <div class="logo">◉ <span id="project-name">CORTEX</span></div>
+  <nav class="header-tabs">
+    <button type="button" id="nav-dashboard" class="active">Dashboard</button>
+    <button type="button" id="nav-operations">Operations</button>
+  </nav>
   <div class="repo" id="repo-path" title="">—</div>
   <div class="spacer"></div>
   <div class="badge" id="conn-status"><span class="dot red"></span>connecting</div>
 </header>
 
-<div class="layout">
+<div id="view-dashboard" class="layout">
   <div class="col">
     <div class="panel-title">
       <span>Project Files <span id="file-count">0</span></span>
@@ -369,6 +467,50 @@
       <div id="issues-panel">
         <div class="ctx-empty">Open Issues tab to scan the whole project, or switch to “This file” when one is selected.</div>
       </div>
+    </div>
+  </div>
+</div>
+
+<div id="view-operations" class="hidden-view">
+  <div class="ops-tabs">
+    <button type="button" class="ops-tab active" data-tab="reindex">Reindex</button>
+    <button type="button" class="ops-tab" data-tab="tools">MCP Tools</button>
+    <button type="button" class="ops-tab" data-tab="cli">CLI</button>
+  </div>
+  <div id="ops-pane-reindex" class="ops-pane active">
+    <div id="db-status-text">Checking database…</div>
+    <p class="ops-hint">
+      Runs in this daemon process (safe with cortex start). Standalone <code>cortex reindex</code> needs other processes stopped — see docs/concurrency.md.
+    </p>
+    <div class="ops-toolbar">
+      <label>Workers <input type="number" id="reindex-workers" value="0" min="0" max="64" title="0 = auto" /></label>
+      <label><input type="checkbox" id="reindex-full" /> Full</label>
+      <label><input type="checkbox" id="reindex-skills" /> With skills</label>
+      <div class="ops-actions">
+        <button type="button" id="reindex-start">Start reindex</button>
+        <button type="button" id="reindex-clear" class="secondary">Clear log</button>
+      </div>
+      <span id="reindex-status" style="font-size:11px;color:var(--muted);margin-left:auto"></span>
+    </div>
+    <div id="reindex-log"></div>
+  </div>
+  <div id="ops-pane-tools" class="ops-pane">
+    <p class="ops-hint">Same tools as MCP. File / node / symbol fields use searchable dropdowns.</p>
+    <select id="tool-select"><option value="">— select tool —</option></select>
+    <div id="tool-form" style="margin:12px 0"></div>
+    <div class="ops-actions" style="margin-bottom:8px">
+      <button type="button" id="tool-run">Run tool</button>
+    </div>
+    <div id="tool-result">Result appears here…</div>
+  </div>
+  <div id="ops-pane-cli" class="ops-pane">
+    <p class="ops-hint">Terminal — ls, cd, pwd, cat + cortex commands (status, reindex, find-symbol, …). Enter to run.</p>
+    <div class="cli-terminal">
+      <div id="cli-scroll"></div>
+      <form id="cli-form" class="cli-input-row" autocomplete="off">
+        <span id="cli-prompt-label">cortex&gt;</span>
+        <input type="text" id="cli-input" spellcheck="false" autocomplete="off" aria-label="Command" />
+      </form>
     </div>
   </div>
 </div>
@@ -458,7 +600,8 @@ function connect() {
     const ev = JSON.parse(e.data);
     if (ev.type === 'ping') return;
     addFeed(ev);
-    if (['SYMBOLS_UPDATED', 'GRAPH_UPDATED'].includes(ev.type)) {
+    if (typeof window.cortexOnWsEvent === 'function') window.cortexOnWsEvent(ev);
+    if (['SYMBOLS_UPDATED', 'GRAPH_UPDATED', 'REINDEX_DONE'].includes(ev.type)) {
       scheduleDashboardRefresh();
     }
     if (ev.type === 'SYMBOLS_UPDATED' && issuesScope === 'project' && agentContextView === 'issues') {
@@ -1875,5 +2018,6 @@ window.addEventListener('mouseup', e => {
 connect();
 setInterval(fetchStatus, 15000);
 </script>
+<script src="/dashboard/ops.js"></script>
 </body>
 </html>
