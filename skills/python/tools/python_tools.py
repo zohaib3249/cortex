@@ -1,7 +1,7 @@
 from core.mcp.tool_registry import ToolDefinition
 
 
-def make_python_tools(storage) -> list[ToolDefinition]:
+def make_python_tools(storage, repo_path=None) -> list[ToolDefinition]:
     return [
         ToolDefinition(
             name="get_function_signature",
@@ -44,6 +44,22 @@ def make_python_tools(storage) -> list[ToolDefinition]:
             skill="python",
         ),
         ToolDefinition(
+            name="get_python_issues",
+            description=(
+                "Python lint/type/import errors for a file: pylint E0602, ruff F821, pyright types, "
+                "syntax errors. Enriched with Cortex definitions, usages, and constants for each symbol."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Python file path"},
+                },
+                "required": ["path"],
+            },
+            handler=lambda path: _get_python_issues(storage, repo_path, path),
+            skill="python",
+        ),
+        ToolDefinition(
             name="find_decorated_symbols",
             description="Find all functions or classes that use a specific decorator.",
             input_schema={
@@ -57,6 +73,17 @@ def make_python_tools(storage) -> list[ToolDefinition]:
             skill="python",
         ),
     ]
+
+
+def _get_python_issues(storage, repo_path, path: str) -> dict:
+    from pathlib import Path
+    from core.diagnostics import DiagnosticsEngine
+
+    root = Path(repo_path) if repo_path else Path(".")
+    engine = DiagnosticsEngine(root, storage.symbols)
+    result = engine.get_file_issues(path)
+    result["language"] = "python"
+    return result
 
 
 def _get_signature(storage, name: str, file: str | None) -> dict:

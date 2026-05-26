@@ -20,6 +20,7 @@ class DjangoWatcher:
         name = path.name
 
         if event.type == ChangeType.DELETED:
+            await self._skill.on_file_deleted(event)
             return
 
         if not path.suffix == ".py":

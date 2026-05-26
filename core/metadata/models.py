@@ -46,6 +46,14 @@ class ClassMeta:
 
 
 @dataclass
+class ConstantMeta:
+    name: str
+    file: Path
+    line: int
+    value_repr: str | None = None
+
+
+@dataclass
 class ImportMeta:
     name: str
     file: Path
@@ -61,6 +69,7 @@ class FileMetadata:
     classes: list[ClassMeta] = field(default_factory=list)
     functions: list[MethodMeta] = field(default_factory=list)
     imports: list[ImportMeta] = field(default_factory=list)
+    constants: list[ConstantMeta] = field(default_factory=list)
     last_indexed: float = 0.0
 
     def all_methods(self) -> list[MethodMeta]:

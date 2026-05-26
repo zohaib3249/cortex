@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cortex": {
+      "command": "cortex",
+      "args": ["serve"],
+      "transport": "stdio"
+    }
+  }
+}

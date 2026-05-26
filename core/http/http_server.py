@@ -58,6 +58,29 @@ class HttpServer:
         except ValueError:
             return path
 
+    def _skill_overlay_for_file(self, resolved_path: str) -> dict:
+        """Framework-specific indexed data for this file path."""
+        overlay = {}
+        if not self._skill_loader:
+            return overlay
+        from core.storage.skill_index import SkillIndexStore
+
+        store = SkillIndexStore(self._repo_path)
+        for skill_name in self._skill_loader.registry.names():
+            data = store.load(skill_name)
+            if not data:
+                continue
+            files = data.get("files", {})
+            for fpath, fdata in files.items():
+                if resolved_path in fpath or fpath.endswith(resolved_path):
+                    overlay[skill_name] = fdata
+                    break
+        for skill in self._skill_loader.registry.all():
+            if hasattr(skill, "get_project_slice") and skill.name not in overlay:
+                if skill.name == "django" and resolved_path.endswith(".py"):
+                    overlay.setdefault("django_global", skill.get_project_slice())
+        return overlay
+
     def _build_app(self) -> FastAPI:
         app = FastAPI(title="Cortex", docs_url=None, redoc_url=None)
         app.add_middleware(
@@ -112,10 +135,11 @@ class HttpServer:
             return self._skill_loader.get_skill_status()
 
         @app.get("/api/graph")
-        async def graph(limit: int = 500):
+        async def graph(limit: int = 1500):
             if self._graph is None:
                 return {"nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0}}
-            return self._graph.export_graph(limit=limit)
+            cap = min(max(limit, 50), 10_000)
+            return self._graph.export_graph(limit=cap)
 
         @app.get("/api/graph/node")
         async def graph_node_detail(node_id: str):
@@ -145,21 +169,56 @@ class HttpServer:
                 return {"error": "not found", "path": path}
             return data
 
+        @app.get("/api/issues")
+        async def code_issues(path: str | None = None, limit: int = 500):
+            from core.diagnostics import DiagnosticsEngine
+
+            engine = DiagnosticsEngine(self._repo_path, self._storage.symbols)
+            if path:
+                return engine.get_file_issues(path)
+            cap = min(max(limit, 50), 5000)
+            return engine.get_project_issues(limit=cap)
+
+        @app.get("/api/project-context")
+        async def project_context(
+            budget: int = 8000,
+            sections: str = "summary,symbols_compact,graph,skills",
+        ):
+            from core.retrieval.project_context import ProjectContextBuilder
+            from core.retrieval.token_optimizer import TokenOptimizer
+
+            builder = ProjectContextBuilder(
+                self._storage,
+                self._graph,
+                self._repo_path,
+                self._project_name,
+                self._skill_loader,
+                token_budget=budget,
+            )
+            sec_list = [s.strip() for s in sections.split(",") if s.strip()]
+            data = builder.build(sections=sec_list, budget=budget)
+            return TokenOptimizer().optimize_dict(data, budget)
+
         @app.get("/api/agent-context")
         async def agent_context(
             path: str | None = None,
             symbol: str | None = None,
             depth: int = 2,
             format: str = "tree",
+            budget: int = 8000,
         ):
+            from core.retrieval.token_optimizer import TokenOptimizer
+
             graph_storage = self._graph._storage if self._graph else None
             symbols = self._storage.symbols
             resolved = self._resolve_path(path) if path else None
 
             if resolved and not symbol and format != "payload":
-                return symbols.build_agent_file_view(
+                view = symbols.build_agent_file_view(
                     resolved, graph_storage, self._repo_path, depth=depth
                 )
+                view["framework"] = self._skill_overlay_for_file(resolved)
+                return TokenOptimizer().optimize_dict(view, budget)
 
             from core.retrieval.symbol_retriever import SymbolRetriever
             from core.retrieval.graph_retriever import GraphRetriever
@@ -177,8 +236,13 @@ class HttpServer:
                 items.extend(sym_ret.find(symbol, resolved))
                 if resolved and self._graph:
                     items.append(GraphRetriever(self._graph).trace_calls(resolved, symbol, depth=depth))
-            payload = ContextBuilder().build(query=symbol or path or "", items=items, strategy="agent_view")
-            return payload.to_dict()
+            payload = ContextBuilder(token_budget=budget).build(
+                query=symbol or path or "", items=items, strategy="agent_view"
+            )
+            out = payload.to_dict()
+            if resolved:
+                out["framework"] = self._skill_overlay_for_file(resolved)
+            return TokenOptimizer().optimize_dict(out, budget)
 
         @app.get("/api/usages")
         async def usages(name: str):

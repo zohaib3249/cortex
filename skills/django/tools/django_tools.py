@@ -76,9 +76,16 @@ def make_django_tools(skill) -> list[ToolDefinition]:
         ),
         ToolDefinition(
             name="list_django_urls",
-            description="Return all registered URL patterns in the project.",
+            description="Return all resolved API routes with method, viewset, serializer, model, permissions.",
             input_schema={"type": "object", "properties": {}},
             handler=lambda: skill.list_urls(),
+            skill="django",
+        ),
+        ToolDefinition(
+            name="get_django_project_map",
+            description="Compact map of all Django models, viewsets, and API route chains in the project.",
+            input_schema={"type": "object", "properties": {}},
+            handler=lambda: skill.get_project_slice(),
             skill="django",
         ),
         ToolDefinition(

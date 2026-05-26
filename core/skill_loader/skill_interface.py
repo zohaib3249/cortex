@@ -15,6 +15,9 @@ class Skill(ABC):
     async def on_file_change(self, event) -> None:
         """Called when a file matching file_patterns changes."""
 
+    async def on_file_deleted(self, event) -> None:
+        """Called when a watched file is deleted. Override to clean skill indexes."""
+
     def get_tools(self) -> list:
         """Returns MCP tool definitions for this skill."""
         return []

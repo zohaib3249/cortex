@@ -30,3 +30,4 @@ class GraphUpdater:
     def remove_file(self, file_path: str) -> None:
         self._symbol.remove_file(file_path)
         self._dependency.remove_file(file_path)
+        self._execution.remove_file(file_path)

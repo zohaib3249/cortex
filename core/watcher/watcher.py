@@ -89,12 +89,9 @@ class FileWatcher:
     async def _process_existing_files(self) -> None:
         count = 0
         logger.info(f"indexing existing files: {self._repo_path}")
-        for path in self._repo_path.rglob("*"):
+        for path in self._ignore.iter_indexable_files():
             if self._stopped:
                 break
-            if not path.is_file() or self._ignore.should_ignore(path):
-                continue
-
             await self._dispatcher.dispatch(
                 ChangeEvent(path=path, type=ChangeType.CREATED)
             )

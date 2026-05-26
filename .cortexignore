@@ -1,0 +1,34 @@
+# Cortex ignore — same idea as .gitignore
+# Edit this file to exclude paths from indexing and the dashboard file tree.
+#
+# Pattern types:
+#   migrations/       directory (and everything under it)
+#   **/tests/**       any path segment
+#   *.generated.ts    file glob
+#   re:^_private/     regex on project-relative path
+#
+# Merged with [watcher].ignore in cortex.toml. .cortex/ is always ignored.
+
+# Cortex data (do not remove unless you know what you are doing)
+.cortex/
+
+# Common noise
+node_modules/
+.git/
+.venv/
+venv/
+dist/
+build/
+**/__pycache__/
+*.pyc
+*.pyo
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Add your project paths below:
+# apps/legacy/
+# **/migrations/**
+# re:.*\.min\.js$

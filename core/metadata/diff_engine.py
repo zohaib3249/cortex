@@ -23,8 +23,14 @@ class DiffEngine:
             if n in old_classes and not self._classes_equal(old_classes[n], c)
         ]
 
-        old_funcs = {self._method_key(m): m for m in old.functions}
-        new_funcs = {self._method_key(m): m for m in new.functions}
+        def _all_methods(meta: FileMetadata) -> list[MethodMeta]:
+            methods = list(meta.functions)
+            for cls in meta.classes:
+                methods.extend(cls.methods)
+            return methods
+
+        old_funcs = {self._method_key(m): m for m in _all_methods(old)}
+        new_funcs = {self._method_key(m): m for m in _all_methods(new)}
 
         d.added_methods = [m for k, m in new_funcs.items() if k not in old_funcs]
         d.removed_methods = [m for k, m in old_funcs.items() if k not in new_funcs]

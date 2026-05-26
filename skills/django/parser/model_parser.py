@@ -28,6 +28,7 @@ class DjangoModel:
     bases: list[str] = field(default_factory=list)
     meta_options: dict = field(default_factory=dict)
     managers: list[str] = field(default_factory=list)
+    docstring: str | None = None
 
 
 RELATION_FIELDS = {"ForeignKey", "ManyToManyField", "OneToOneField"}
@@ -55,6 +56,7 @@ class ModelParser:
             file=file,
             line=node.lineno,
             bases=[self._base_name(b) for b in node.bases if self._base_name(b)],
+            docstring=ast.get_docstring(node),
         )
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.Assign):

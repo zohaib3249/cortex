@@ -1,8 +1,10 @@
 import ast
 import logging
+from dataclasses import asdict
 from pathlib import Path
 
 from core.skill_loader.skill_interface import Skill
+from core.storage.skill_index import SkillIndexStore
 from core.watcher.change_event import ChangeEvent
 
 logger = logging.getLogger(__name__)
@@ -10,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 class DjangoSkill(Skill):
     name = "django"
-    version = "0.1.0"
+    version = "0.2.0"
     languages = ["python"]
     file_patterns = ["*.py"]
 
@@ -19,15 +21,21 @@ class DjangoSkill(Skill):
         self._watcher = None
         self._api_enricher = None
         self._model_enricher = None
-        # In-memory indexes populated by parsers
-        self._models: dict[str, object] = {}       # name → DjangoModel
-        self._serializers: dict[str, object] = {}  # name → DjangoSerializer
-        self._viewsets: dict[str, object] = {}     # name → DjangoViewSet
+        self._skill_store: SkillIndexStore | None = None
+        self._models: dict[str, object] = {}
+        self._serializers: dict[str, object] = {}
+        self._viewsets: dict[str, object] = {}
         self._url_configs: list = []
         self._signals: list = []
+        self._apiviews: list = []
+        self._function_views: list = []
+        self._api_chains: list[dict] = []
 
     def register(self, core) -> None:
         self._core = core
+        root = core.config.project_root if hasattr(core, "config") else Path(".")
+        self._skill_store = SkillIndexStore(root)
+        self._load_persisted()
 
         from skills.django.watchers.django_watcher import DjangoWatcher
         from core.watcher.dispatcher import get_registry
@@ -35,20 +43,121 @@ class DjangoSkill(Skill):
         self._watcher = DjangoWatcher(self)
         get_registry().register(self._watcher.on_file_change)
 
-        # Set up enrichers if graph engine available
         if hasattr(core, "_graph_engine") and core._graph_engine:
             from skills.django.enrichers.api_graph_enricher import ApiGraphEnricher
             from skills.django.enrichers.model_graph_enricher import ModelGraphEnricher
             self._api_enricher = ApiGraphEnricher(core._graph_engine.api)
             self._model_enricher = ModelGraphEnricher(core._graph_engine._storage)
 
+    def _load_persisted(self) -> None:
+        if not self._skill_store:
+            return
+        data = self._skill_store.load("django")
+        if not data:
+            return
+        self._api_chains = data.get("api_chains", [])
+
+    def _persist(self) -> None:
+        if not self._skill_store:
+            return
+        from skills.django.parser.chain_builder import build_api_chains, summarize_django_index
+
+        self._api_chains = build_api_chains(
+            self._url_configs,
+            self._viewsets,
+            self._serializers,
+            self._models,
+            self._apiviews,
+            self._function_views,
+        )
+        summary = summarize_django_index(
+            self._models,
+            self._serializers,
+            self._viewsets,
+            self._api_chains,
+            self._signals,
+        )
+        self._skill_store.save(
+            "django",
+            {
+                "summary": summary,
+                "api_chains": self._api_chains,
+                "models": {k: self._model_dict(v) for k, v in list(self._models.items())[:200]},
+                "viewsets": {k: self._viewset_dict(v) for k, v in list(self._viewsets.items())[:200]},
+                "serializers": {k: self._serializer_dict(v) for k, v in list(self._serializers.items())[:200]},
+            },
+        )
+
+    def _model_dict(self, m) -> dict:
+        return {
+            "name": m.name,
+            "file": str(m.file),
+            "line": m.line,
+            "docstring": m.docstring,
+            "fields": [{"name": f.name, "type": f.field_type} for f in m.fields],
+            "relationships": [
+                {"name": r.name, "type": r.relation_type, "to": r.to_model}
+                for r in m.relationships
+            ],
+            "meta": m.meta_options,
+        }
+
+    def _viewset_dict(self, vs) -> dict:
+        return {
+            "name": vs.name,
+            "file": str(vs.file),
+            "line": vs.line,
+            "docstring": vs.docstring,
+            "bases": vs.bases,
+            "queryset": vs.queryset,
+            "serializer_class": vs.serializer_class,
+            "permission_classes": vs.permission_classes,
+            "filter_backends": vs.filter_backends,
+            "actions": [asdict(a) for a in vs.actions],
+        }
+
+    def _serializer_dict(self, ser) -> dict:
+        return {
+            "name": ser.name,
+            "file": str(ser.file),
+            "model": ser.model,
+            "fields_declaration": ser.fields_declaration,
+            "fields": [asdict(f) for f in ser.fields],
+            "nested": ser.nested,
+            "validators": ser.validators,
+        }
+
     def get_tools(self) -> list:
         from skills.django.tools.django_tools import make_django_tools
         return make_django_tools(self)
 
+    def get_enrichers(self) -> list:
+        enrichers = []
+        if self._api_enricher:
+            enrichers.append(self._api_enricher)
+        if self._model_enricher:
+            enrichers.append(self._model_enricher)
+        return enrichers
+
     async def on_file_change(self, event: ChangeEvent) -> None:
         if self._watcher:
             await self._watcher.on_file_change(event)
+
+    async def on_file_deleted(self, event: ChangeEvent) -> None:
+        self._purge_file(event.path)
+
+    def _purge_file(self, path: Path) -> None:
+        path = path.resolve()
+        self._models = {k: v for k, v in self._models.items() if Path(v.file).resolve() != path}
+        self._serializers = {k: v for k, v in self._serializers.items() if Path(v.file).resolve() != path}
+        self._viewsets = {k: v for k, v in self._viewsets.items() if Path(v.file).resolve() != path}
+        self._url_configs = [c for c in self._url_configs if Path(c.file).resolve() != path]
+        self._signals = [s for s in self._signals if Path(s.file).resolve() != path]
+        self._apiviews = [v for v in self._apiviews if Path(v.file).resolve() != path]
+        self._function_views = [v for v in self._function_views if Path(v.file).resolve() != path]
+        if self._skill_store:
+            self._skill_store.remove_file("django", path)
+        self._persist()
 
     def health_check(self) -> bool:
         return True
@@ -58,34 +167,35 @@ class DjangoSkill(Skill):
             from core.watcher.dispatcher import get_registry
             get_registry().unregister(self._watcher.on_file_change)
 
-    # ── Indexing methods called by DjangoWatcher ──────────────────────────
-
     def index_models(self, tree: ast.Module, file: Path) -> None:
         from skills.django.parser.model_parser import ModelParser
-        models = ModelParser().parse(tree, file)
-        for m in models:
+        for m in ModelParser().parse(tree, file):
             self._models[m.name] = m
             if self._model_enricher:
                 self._model_enricher.enrich(m)
-        logger.debug(f"[django] indexed {len(models)} models from {file.name}")
+        self._persist()
 
     def index_serializers(self, tree: ast.Module, file: Path) -> None:
         from skills.django.parser.serializer_parser import SerializerParser
-        serializers = SerializerParser().parse(tree, file)
-        for s in serializers:
+        for s in SerializerParser().parse(tree, file):
             self._serializers[s.name] = s
             if self._api_enricher:
                 self._api_enricher.enrich_serializer(s)
-        logger.debug(f"[django] indexed {len(serializers)} serializers from {file.name}")
+        self._persist()
 
     def index_viewsets(self, tree: ast.Module, file: Path) -> None:
         from skills.django.parser.viewset_parser import ViewSetParser
-        viewsets = ViewSetParser().parse(tree, file)
-        for vs in viewsets:
+        from skills.django.parser.apiview_parser import ApiViewParser
+
+        for vs in ViewSetParser().parse(tree, file):
             self._viewsets[vs.name] = vs
             if self._api_enricher:
                 self._api_enricher.enrich_viewset(vs)
-        logger.debug(f"[django] indexed {len(viewsets)} viewsets from {file.name}")
+
+        apiviews, fviews = ApiViewParser().parse(tree, file)
+        self._apiviews.extend(apiviews)
+        self._function_views.extend(fviews)
+        self._persist()
 
     def index_urls(self, tree: ast.Module, file: Path) -> None:
         from skills.django.parser.url_parser import UrlParser
@@ -93,127 +203,85 @@ class DjangoSkill(Skill):
         self._url_configs.append(config)
         if self._api_enricher:
             self._api_enricher.enrich_urls(config)
-        logger.debug(f"[django] indexed {len(config.patterns)} URL patterns from {file.name}")
+        self._persist()
 
     def index_signals(self, tree: ast.Module, file: Path) -> None:
         from skills.django.parser.signal_parser import SignalParser
         connections, _ = SignalParser().parse(tree, file)
         self._signals.extend(connections)
-        logger.debug(f"[django] indexed {len(connections)} signal connections from {file.name}")
-
-    # ── Tool handlers ─────────────────────────────────────────────────────
+        self._persist()
 
     def get_endpoint_payload(self, url: str) -> dict:
-        result = {"url": url, "viewset": None, "serializer": None, "model": None, "permissions": []}
-
-        for config in self._url_configs:
-            for pattern in config.patterns:
-                if url in pattern.pattern or pattern.pattern in url:
-                    result["viewset"] = pattern.view_name
-                    break
-            for router in config.routers:
-                if url.strip("/").startswith(router.prefix):
-                    result["viewset"] = router.viewset
-                    break
-
-        if result["viewset"]:
-            vs_name = result["viewset"].split(".")[-1]
-            vs = self._viewsets.get(vs_name)
-            if vs:
-                result["permissions"] = vs.permission_classes
-                result["serializer"] = vs.serializer_class
-                if vs.serializer_class:
-                    ser = self._serializers.get(vs.serializer_class)
-                    if ser:
-                        result["model"] = ser.model
-                        result["serializer_fields"] = [
-                            {"name": f.name, "type": f.field_type, "read_only": f.read_only}
-                            for f in ser.fields
-                        ]
-        return result
+        for chain in self._api_chains:
+            if url in chain.get("url", "") or chain.get("url", "") in url:
+                return chain
+        return {"url": url, "error": "No matching route in index — run cortex reindex with django skill active"}
 
     def trace_request_flow(self, url: str) -> dict:
         payload = self.get_endpoint_payload(url)
         if payload.get("model"):
             model = self._models.get(payload["model"])
-            if model:
+            if model and not payload.get("model_fields"):
                 payload["model_fields"] = [
-                    {"name": f.name, "type": f.field_type} for f in model.fields
+                    {"name": f.name, "type": f.field_type, "kwargs": f.kwargs}
+                    for f in model.fields
                 ]
+                payload["model_docstring"] = model.docstring
                 payload["model_relationships"] = [
                     {"name": r.name, "relation": r.relation_type, "to": r.to_model}
                     for r in model.relationships
                 ]
+        payload["all_matching_routes"] = [
+            c for c in self._api_chains
+            if url in c.get("url", "") or c.get("url", "") in url
+        ][:10]
         return payload
 
     def find_model_exposure(self, model_name: str) -> list[dict]:
-        exposures = []
-        for ser_name, ser in self._serializers.items():
-            if ser.model == model_name:
-                for vs_name, vs in self._viewsets.items():
-                    if vs.serializer_class == ser_name:
-                        for config in self._url_configs:
-                            for pattern in config.patterns:
-                                if vs_name in pattern.view_name:
-                                    exposures.append({
-                                        "url": pattern.pattern,
-                                        "viewset": vs_name,
-                                        "serializer": ser_name,
-                                        "permissions": vs.permission_classes,
-                                    })
-                            for router in config.routers:
-                                if router.viewset == vs_name:
-                                    exposures.append({
-                                        "url": f"/{router.prefix}/",
-                                        "viewset": vs_name,
-                                        "serializer": ser_name,
-                                        "permissions": vs.permission_classes,
-                                    })
-        return exposures
+        return [
+            {
+                "url": c.get("url"),
+                "method": c.get("method"),
+                "viewset": c.get("viewset"),
+                "serializer": c.get("serializer"),
+                "permissions": c.get("permissions"),
+            }
+            for c in self._api_chains
+            if c.get("model") == model_name
+        ]
 
     def get_serializer_fields(self, name: str) -> dict:
         ser = self._serializers.get(name)
         if not ser:
             return {"error": f"Serializer '{name}' not found"}
-        return {
-            "name": ser.name,
-            "model": ser.model,
-            "fields_meta": ser.fields_declaration,
-            "fields": [{"name": f.name, "type": f.field_type, "read_only": f.read_only,
-                         "write_only": f.write_only, "required": f.required, "source": f.source}
-                        for f in ser.fields],
-            "validators": ser.validators,
-            "nested_serializers": ser.nested,
-        }
+        return self._serializer_dict(ser)
 
     def get_model_fields(self, name: str) -> dict:
         model = self._models.get(name)
         if not model:
             return {"error": f"Model '{name}' not found"}
-        return {
-            "name": model.name,
-            "file": str(model.file),
-            "bases": model.bases,
-            "meta": model.meta_options,
-            "fields": [{"name": f.name, "type": f.field_type, **f.kwargs} for f in model.fields],
-            "relationships": [{"name": r.name, "type": r.relation_type, "to": r.to_model, **r.kwargs}
-                               for r in model.relationships],
-        }
+        return self._model_dict(model)
 
     def list_urls(self) -> list[dict]:
-        patterns = []
-        for config in self._url_configs:
-            for p in config.patterns:
-                patterns.append({"pattern": p.pattern, "view": p.view_name, "name": p.name, "file": str(p.file)})
-            for r in config.routers:
-                patterns.append({"pattern": f"/{r.prefix}/", "view": r.viewset, "name": r.basename, "type": "router"})
-        return patterns
+        return self._api_chains
 
     def find_signal_receivers(self, signal_name: str) -> list[dict]:
         return [
             {"signal": s.signal, "receiver": s.receiver, "sender": s.sender, "file": str(s.file), "line": s.line}
             for s in self._signals if s.signal == signal_name
         ]
+
+    def get_project_slice(self) -> dict:
+        """Compact django slice for project context."""
+        return {
+            "counts": {
+                "models": len(self._models),
+                "serializers": len(self._serializers),
+                "viewsets": len(self._viewsets),
+                "routes": len(self._api_chains),
+            },
+            "api_routes": self._api_chains[:25],
+        }
 
 
 SKILL_CLASS = DjangoSkill

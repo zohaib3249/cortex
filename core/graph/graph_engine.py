@@ -46,11 +46,14 @@ class GraphEngine:
     def stats(self) -> dict:
         return self._storage.stats()
 
-    def export_graph(self, limit: int = 500) -> dict:
-        nodes = self._storage.all_nodes()[:limit]
+    def export_graph(self, limit: int = 1500) -> dict:
+        all_nodes = self._storage.all_nodes()
+        total_nodes = len(all_nodes)
+        nodes = all_nodes[:limit]
         node_ids = {n.id for n in nodes}
+        all_edges = self._storage.all_edges()
         edges = [
-            e for e in self._storage.all_edges()
+            e for e in all_edges
             if e.from_id in node_ids and e.to_id in node_ids
         ][: limit * 2]
         return {
@@ -73,4 +76,8 @@ class GraphEngine:
                 for e in edges
             ],
             "stats": self.stats(),
+            "total_nodes": total_nodes,
+            "total_edges": len(all_edges),
+            "limit": limit,
+            "truncated": total_nodes > limit,
         }

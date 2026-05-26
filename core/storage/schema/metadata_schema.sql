@@ -54,6 +54,18 @@ CREATE TABLE IF NOT EXISTS imports (
 CREATE INDEX IF NOT EXISTS idx_imports_file ON imports(file_id);
 CREATE INDEX IF NOT EXISTS idx_imports_source ON imports(source_module);
 
+-- Module-level constants (UPPER_CASE names)
+CREATE TABLE IF NOT EXISTS constants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    value_repr TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_constants_file ON constants(file_id);
+CREATE INDEX IF NOT EXISTS idx_constants_name ON constants(name);
+
 -- References table (call graph)
 CREATE TABLE IF NOT EXISTS refs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

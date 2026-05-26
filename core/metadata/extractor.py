@@ -5,7 +5,7 @@ from typing import Any
 from core.parser.parse_result import ParseResult
 from core.parser.symbol_interface import SymbolType
 from .models import (
-    FileMetadata, ClassMeta, MethodMeta, ImportMeta, ArgumentMeta, ReferenceMeta
+    FileMetadata, ClassMeta, MethodMeta, ImportMeta, ArgumentMeta, ReferenceMeta, ConstantMeta
 )
 
 
@@ -32,8 +32,33 @@ class MetadataExtractor:
                 meta.functions.append(self._extract_method(node, result.file_path, class_name=None))
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 meta.imports.extend(self._extract_import(node, result.file_path))
+            elif isinstance(node, ast.Assign):
+                meta.constants.extend(self._extract_constants(node, result.file_path))
 
         return meta
+
+    def _extract_constants(self, node: ast.Assign, file: Path) -> list[ConstantMeta]:
+        results = []
+        for target in node.targets:
+            if not isinstance(target, ast.Name):
+                continue
+            name = target.id
+            if not self._looks_like_constant(name):
+                continue
+            value_repr = None
+            try:
+                value_repr = ast.unparse(node.value)[:120]
+            except Exception:
+                pass
+            results.append(ConstantMeta(name=name, file=file, line=node.lineno, value_repr=value_repr))
+        return results
+
+    def _looks_like_constant(self, name: str) -> bool:
+        if not name or name.startswith("_"):
+            return False
+        if name.isupper():
+            return True
+        return name in ("DEBUG", "TESTING", "ALLOWED_HOSTS")
 
     def _extract_class(self, node: ast.ClassDef, file: Path) -> ClassMeta:
         bases = []

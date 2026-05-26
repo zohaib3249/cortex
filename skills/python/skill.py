@@ -25,12 +25,17 @@ class PythonSkill(Skill):
         self._watcher = PythonWatcher(repo_path)
         get_registry().register(self._watcher.on_file_change)
 
+        if hasattr(core, "_graph_engine") and core._graph_engine:
+            from skills.python.enrichers.type_graph_enricher import TypeGraphEnricher
+            self._enricher = TypeGraphEnricher(core._graph_engine._storage)
+
     def get_tools(self) -> list:
         if self._core is None or not hasattr(self._core, "_storage"):
             return []
         from skills.python.tools.python_tools import make_python_tools
         storage = self._core._storage
-        return make_python_tools(storage)
+        repo = getattr(self._core.config, "repo_path", None) if hasattr(self._core, "config") else None
+        return make_python_tools(storage, repo)
 
     def get_enrichers(self) -> list:
         return [self._enricher] if self._enricher else []

@@ -32,6 +32,14 @@ class CortexDaemon:
             )
 
         self.pid_file.write()
+
+        from core.watcher.cortexignore_setup import ensure_cortexignore
+
+        if ensure_cortexignore(self.config.project_root):
+            logger.info(
+                "created .cortexignore in project root — edit it to exclude paths from indexing"
+            )
+
         logger.info(f"cortexd starting — repo: {self.config.repo_path}")
 
         loop = asyncio.get_running_loop()
@@ -118,6 +126,9 @@ class CortexDaemon:
             storage=self._storage_manager,
             skill_loader=self._skill_loader,
             transport=self.config.mcp.transport,
+            graph_engine=self._graph_engine,
+            repo_path=self.config.repo_path,
+            project_name=self.config.project_name,
         )
         self.shutdown.register("mcp", self._mcp_server)
         logger.info("mcp server ready")

@@ -67,5 +67,8 @@ class Dispatcher:
                 None, self._metadata.remove_file, event.path
             )
             await _registry.dispatch(event)
+            get_bus().publish("FILE_DELETED", {"file": str(event.path)})
+            if self._metadata._graph is not None:
+                get_bus().publish("GRAPH_UPDATED", self._metadata._graph.stats())
         except Exception as e:
             logger.error(f"delete handling error for {event.path}: {e}", exc_info=True)

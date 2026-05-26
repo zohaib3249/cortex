@@ -1,6 +1,6 @@
 [project]
 # Set by `cortex init` — name of the repo you are watching
-name = "my-project"
+name = "cortex"
 # Directory to index (relative to this cortex.toml file)
 repo_path = "."
 
@@ -10,10 +10,14 @@ log_level = "info"
 pid_file = ".cortex/cortex.pid"
 
 [skills]
+# Available: python, django, celery, react, nextjs, typescript
+# Activate with: cortex skills add <name>
 active = ["python"]
 
 [watcher]
 debounce_ms = 300
+# Excludes paths from indexing. Also reads .cortexignore (created on init/start if missing).
+# Patterns: globs (*.pyc), directories (node_modules/), regex (re:^_secret/)
 ignore = [
   "node_modules",
   ".git",
@@ -22,7 +26,8 @@ ignore = [
   ".venv",
   "dist",
   "build",
-  ".cortex"
+  ".cortex",
+  ".cortex/**",
 ]
 
 [storage]

@@ -5,7 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from core.metadata.models import (
-    FileMetadata, ClassMeta, MethodMeta, ImportMeta, ArgumentMeta
+    FileMetadata, ClassMeta, MethodMeta, ImportMeta, ArgumentMeta, ConstantMeta
 )
 from core.storage.adapters.sqlite_adapter import SqliteAdapter
 
@@ -31,6 +31,7 @@ class SymbolRepository:
         self._db.execute("DELETE FROM classes WHERE file_id=?", (file_id,))
         self._db.execute("DELETE FROM methods WHERE file_id=?", (file_id,))
         self._db.execute("DELETE FROM imports WHERE file_id=?", (file_id,))
+        self._db.execute("DELETE FROM constants WHERE file_id=?", (file_id,))
 
         for cls in meta.classes:
             self._db.execute(
@@ -53,6 +54,10 @@ class SymbolRepository:
             "INSERT INTO imports (file_id, name, source_module, alias, line) VALUES (?,?,?,?,?)",
             [(file_id, i.name, i.source_module, i.alias, i.line) for i in meta.imports],
         )
+        self._db.executemany(
+            "INSERT INTO constants (file_id, name, line, value_repr) VALUES (?,?,?,?)",
+            [(file_id, c.name, c.line, c.value_repr) for c in meta.constants],
+        )
         self._db.commit()
 
     def _insert_method(self, file_id: int, class_id: int | None, class_name: str | None, method: MethodMeta) -> None:
@@ -72,8 +77,11 @@ class SymbolRepository:
         )
 
     def delete_file(self, path: Path) -> None:
-        path_str = str(path)
-        self._db.execute("DELETE FROM refs WHERE from_file=?", (path_str,))
+        path_str = str(path.resolve())
+        self._db.execute(
+            "DELETE FROM refs WHERE from_file=? OR to_file=?",
+            (path_str, path_str),
+        )
         self._db.execute("DELETE FROM files WHERE path=?", (path_str,))
         self._db.commit()
 
@@ -164,6 +172,9 @@ class SymbolRepository:
         imports = self._db.execute(
             "SELECT * FROM imports WHERE file_id=?", (file_id,)
         ).fetchall()
+        constants = self._db.execute(
+            "SELECT * FROM constants WHERE file_id=?", (file_id,)
+        ).fetchall()
 
         return {
             "path": row["path"],
@@ -174,6 +185,10 @@ class SymbolRepository:
             "imports": [
                 {"name": i["name"], "source_module": i["source_module"], "line": i["line"]}
                 for i in imports
+            ],
+            "constants": [
+                {"name": c["name"], "line": c["line"], "value": c["value_repr"]}
+                for c in constants
             ],
         }
 

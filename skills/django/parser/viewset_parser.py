@@ -22,6 +22,7 @@ class DjangoViewSet:
     permission_classes: list[str] = field(default_factory=list)
     filter_backends: list[str] = field(default_factory=list)
     actions: list[ViewSetAction] = field(default_factory=list)
+    docstring: str | None = None
 
 
 VIEWSET_BASES = {
@@ -55,6 +56,7 @@ class ViewSetParser:
             file=file,
             line=node.lineno,
             bases=[self._base_name(b) for b in node.bases if self._base_name(b)],
+            docstring=ast.get_docstring(node),
         )
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.Assign):

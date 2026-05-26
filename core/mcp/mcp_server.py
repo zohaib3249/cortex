@@ -14,14 +14,30 @@ class McpServer:
     Handles JSON-RPC 2.0 messages from Claude Code over stdin/stdout.
     """
 
-    def __init__(self, storage, skill_loader, transport: str = "stdio"):
+    def __init__(
+        self,
+        storage,
+        skill_loader,
+        transport: str = "stdio",
+        graph_engine=None,
+        repo_path=None,
+        project_name: str = "project",
+    ):
         self._storage = storage
         self._skill_loader = skill_loader
+        self._graph_engine = graph_engine
         self._transport = transport
         self._registry = ToolRegistry()
         self._running = False
 
-        register_core_tools(self._registry, storage)
+        register_core_tools(
+            self._registry,
+            storage,
+            graph_engine,
+            skill_loader,
+            repo_path,
+            project_name,
+        )
 
         for tool in skill_loader.get_all_tools():
             self._registry.register(tool)

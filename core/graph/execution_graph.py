@@ -14,6 +14,7 @@ class ExecutionGraph:
         self._store = storage
 
     def update(self, meta: FileMetadata) -> None:
+        self._store.remove_file_nodes(str(meta.path))
         for method in meta.all_methods():
             caller_id = self._method_id(str(meta.path), method.class_name, method.name)
             self._store.upsert_node(Node(
@@ -40,6 +41,9 @@ class ExecutionGraph:
                     type=EdgeType.CALLS,
                     meta={"async": method.is_async},
                 ))
+
+    def remove_file(self, file_path: str) -> None:
+        self._store.remove_file_nodes(file_path)
 
     def trace_calls(self, file_path: str, symbol_name: str, depth: int = 3) -> dict:
         node_id = f"exec:{file_path}:{symbol_name}"

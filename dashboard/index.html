@@ -48,6 +48,13 @@
       border-radius: 4px; width: 20px; height: 18px; cursor: pointer; font-size: 12px; line-height: 1;
     }
     .tree-actions button:hover { color: var(--text); border-color: var(--blue); }
+    #ctx-deselect {
+      display: none; background: var(--bg); border: 1px solid var(--border);
+      color: var(--muted); border-radius: 4px; width: 22px; height: 20px;
+      cursor: pointer; font-size: 14px; line-height: 1; padding: 0;
+    }
+    #ctx-deselect:hover { color: var(--red); border-color: var(--red); }
+    #ctx-deselect.visible { display: inline-block; }
     .tree-row {
       display: flex; align-items: center; gap: 4px;
       padding: 3px 8px 3px 6px; cursor: pointer;
@@ -77,7 +84,36 @@
       position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
       color: var(--muted); font-size: 11px; pointer-events: none; text-align: center;
     }
-    #graph-wrap { position: relative; flex: 1; display: flex; flex-direction: column; }
+    #graph-wrap { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    #graph-filters {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      padding: 8px 10px; border-bottom: 1px solid var(--border);
+      background: var(--surface); flex-shrink: 0;
+    }
+    #graph-search {
+      flex: 1; min-width: 140px; max-width: 280px;
+      background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; padding: 4px 8px; font-size: 11px; font-family: inherit;
+    }
+    #graph-search:focus { outline: none; border-color: var(--blue); }
+    #graph-filters label, #graph-filters select, #graph-filters button {
+      font-size: 10px; color: var(--muted);
+    }
+    #graph-filters select {
+      background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; padding: 3px 6px; max-width: 180px;
+    }
+    #graph-filters button {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+      padding: 3px 8px; cursor: pointer;
+    }
+    #graph-filters button:hover { color: var(--text); border-color: var(--blue); }
+    #graph-filters button.active { color: var(--blue); border-color: var(--blue); }
+  .graph-type-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .graph-type-chips button { padding: 2px 7px; font-size: 9px; text-transform: lowercase; }
+    #graph-filter-clear { color: var(--red); }
+    #graph-file-selected.active { color: var(--blue); }
+    .graph-preset { font-size: 9px; padding: 2px 6px; }
     #graph-tooltip {
       position: absolute; display: none; z-index: 10;
       max-width: 360px; max-height: 280px; overflow-y: auto;
@@ -173,6 +209,62 @@
       border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; margin-left: 4px;
     }
     .ctx-empty { color: var(--muted); padding: 12px; font-style: italic; }
+    #issues-panel {
+      flex: 1; overflow: auto; padding: 8px 10px; display: none;
+    }
+    #issues-panel.visible { display: block; }
+    #agent-context.hidden { display: none; }
+    .issue-card {
+      border: 1px solid var(--border); border-radius: 6px;
+      padding: 8px 10px; margin-bottom: 8px; background: var(--bg);
+    }
+    .issue-card.error { border-left: 3px solid var(--red); }
+    .issue-card.warning { border-left: 3px solid var(--yellow); }
+    .issue-card.info { border-left: 3px solid var(--blue); }
+    .issue-head {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 4px;
+    }
+    .issue-sev {
+      font-size: 9px; text-transform: uppercase; font-weight: 700;
+      padding: 1px 5px; border-radius: 4px;
+    }
+    .issue-sev.error { background: rgba(248,81,73,.15); color: var(--red); }
+    .issue-sev.warning { background: rgba(210,153,34,.15); color: var(--yellow); }
+    .issue-code { color: var(--purple); font-size: 10px; }
+    .issue-loc { color: var(--muted); font-size: 10px; margin-left: auto; }
+    .issue-msg { color: var(--text); line-height: 1.4; margin-bottom: 6px; }
+    .issue-meta { font-size: 10px; color: var(--muted); }
+    .issue-meta b { color: var(--blue); font-weight: 600; }
+    .issue-ctx {
+      margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border);
+      font-size: 10px; color: var(--muted);
+    }
+    .issue-ctx .hint { color: var(--yellow); margin-top: 4px; }
+    .issue-tools {
+      font-size: 9px; color: var(--muted); padding: 6px 10px;
+      border-top: 1px solid var(--border); margin-top: 4px;
+    }
+    .issues-toolbar {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      padding: 6px 0 10px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
+      position: sticky; top: 0; background: var(--bg); z-index: 1;
+    }
+    .issues-toolbar button, .issues-toolbar select {
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+      border-radius: 4px; padding: 3px 8px; font-size: 10px; cursor: pointer;
+    }
+    .issues-toolbar button.active { color: var(--blue); border-color: var(--blue); }
+    .issues-toolbar button:hover { color: var(--text); }
+    .issue-file-head {
+      font-size: 10px; color: var(--blue); margin: 12px 0 6px; cursor: pointer;
+      border-bottom: 1px solid var(--border); padding-bottom: 4px;
+    }
+    .issue-file-head:first-child { margin-top: 0; }
+    .issue-file-link { text-decoration: underline; }
+    .ctx-tab-badge {
+      font-size: 9px; background: var(--red); color: #fff;
+      border-radius: 8px; padding: 0 5px; margin-left: 3px; vertical-align: middle;
+    }
     .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
     .stat { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
     .stat label { display: block; color: var(--muted); font-size: 9px; text-transform: uppercase; }
@@ -198,6 +290,7 @@
   <div class="col">
     <div class="panel-title">
       <span>Project Files <span id="file-count">0</span></span>
+      <span style="font-size:9px;text-transform:none;color:var(--muted);font-weight:normal">click again to deselect</span>
       <span class="tree-actions">
         <button type="button" id="tree-expand-all" title="Expand all folders">+</button>
         <button type="button" id="tree-collapse-all" title="Collapse all folders">−</button>
@@ -209,7 +302,35 @@
   </div>
 
   <div class="col" id="graph-wrap">
-    <div class="panel-title">Connected Graph <span id="graph-stats">0 nodes · 0 edges</span></div>
+    <div class="panel-title">
+      <span>Connected Graph <span id="graph-stats">0 nodes · 0 edges</span></span>
+      <label style="font-size:9px;text-transform:none;letter-spacing:0;display:flex;align-items:center;gap:4px;color:var(--muted)">
+        limit
+        <select id="graph-limit-select" style="background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:4px;font-size:10px;padding:1px 4px">
+          <option value="500">500</option>
+          <option value="1000">1000</option>
+          <option value="1500" selected>1500</option>
+          <option value="2500">2500</option>
+          <option value="5000">5000</option>
+          <option value="10000">10000</option>
+        </select>
+      </label>
+    </div>
+    <div id="graph-filters">
+      <input type="search" id="graph-search" placeholder="Search method, class, file… (type:method, regex)" autocomplete="off" />
+      <label title="Treat search as regular expression"><input type="checkbox" id="graph-regex" /> regex</label>
+      <select id="graph-file-filter" title="Show only one file's subgraph">
+        <option value="">All files</option>
+      </select>
+      <button type="button" id="graph-file-selected" title="Filter to file selected in tree">◎ file</button>
+      <label title="Keep nodes linked to matches"><input type="checkbox" id="graph-neighbors" checked /> +links</label>
+      <span class="graph-type-chips" id="graph-type-chips"></span>
+      <button type="button" class="graph-preset" data-preset="file" title="Show only file nodes">only files</button>
+      <button type="button" class="graph-preset" data-preset="class" title="Show only classes">only classes</button>
+      <button type="button" class="graph-preset" data-preset="method" title="Show only methods">only methods</button>
+      <button type="button" class="graph-preset" data-preset="function" title="Show only functions">only funcs</button>
+      <button type="button" id="graph-filter-clear">Clear</button>
+    </div>
     <canvas id="graph-canvas"></canvas>
     <div id="graph-tooltip"></div>
     <div id="graph-pin-panel"></div>
@@ -221,7 +342,7 @@
       <div><i style="background:#d29922;height:2px"></i> imports</div>
       <div><i style="background:#3fb950;height:2px"></i> calls</div>
     </div>
-    <div id="graph-hint">Hover for preview · click to pin · click again to unpin · drag to move</div>
+    <div id="graph-hint">Filters above · type:method · regex · ◎ file = tree selection · click chip to hide type</div>
   </div>
 
   <div class="col">
@@ -232,14 +353,21 @@
       <div class="stat"><label>Graph Edges</label><span id="stat-edges">—</span></div>
     </div>
     <div id="skills-list"></div>
-    <div class="panel-title">Agent Context <span id="ctx-label">select a file</span></div>
+    <div class="panel-title">
+      <span>Agent Context <span id="ctx-label">select a file</span></span>
+      <button type="button" id="ctx-deselect" class="" title="Clear file selection (Esc)">×</button>
+    </div>
     <div id="agent-context-wrap">
       <div class="ctx-toolbar">
         <button type="button" id="ctx-view-tree" class="active">Tree</button>
         <button type="button" id="ctx-view-raw">Raw JSON</button>
+        <button type="button" id="ctx-view-issues">Issues<span id="issues-tab-badge" class="ctx-tab-badge" style="display:none">0</span></button>
       </div>
       <div id="agent-context" class="ctx-tree">
-        <div class="ctx-empty">Select a file to see indexed metadata and graph connections (same data the watcher indexes).</div>
+        <div class="ctx-empty">Select a file in the tree — click it again or press Esc / × to clear.</div>
+      </div>
+      <div id="issues-panel">
+        <div class="ctx-empty">Open Issues tab to scan the whole project, or switch to “This file” when one is selected.</div>
       </div>
     </div>
   </div>
@@ -256,6 +384,31 @@ const ctx = canvas.getContext('2d');
 let ws, reconnectTimer;
 let graphNodes = [];
 let graphEdges = [];
+let graphNodesAll = [];
+let graphEdgesAll = [];
+const GRAPH_NODE_TYPES = ['file', 'class', 'method', 'function', 'module', 'component', 'url'];
+const graphFilter = {
+  query: '',
+  regex: false,
+  fileOnly: '',
+  types: new Set(GRAPH_NODE_TYPES),
+  includeNeighbors: true,
+};
+let graphFilterTimer = null;
+let graphExportMeta = null;
+let graphLimit = 1500;
+let dashboardRefreshTimer = null;
+let contextRefreshTimer = null;
+let graphLoading = false;
+let graphReloadPending = false;
+
+(function initGraphLimit() {
+  const fromUrl = new URLSearchParams(location.search).get('graph_limit');
+  if (fromUrl) {
+    const n = parseInt(fromUrl, 10);
+    if (n >= 50 && n <= 10000) graphLimit = n;
+  }
+})();
 let selectedPath = null;
 let dragging = null;
 let hoverNode = null;
@@ -281,8 +434,12 @@ const EDGE_COLORS = {
 
 function resizeCanvas() {
   const wrap = document.getElementById('graph-wrap');
+  const filters = document.getElementById('graph-filters');
+  const panelTitle = wrap?.querySelector('.panel-title');
+  const titleH = panelTitle ? panelTitle.offsetHeight : 32;
+  const filterH = filters ? filters.offsetHeight : 0;
   canvas.width = wrap.clientWidth;
-  canvas.height = wrap.clientHeight - 32;
+  canvas.height = Math.max(160, wrap.clientHeight - titleH - filterH);
 }
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();
@@ -294,17 +451,18 @@ function connect() {
     clearTimeout(reconnectTimer);
     fetchStatus();
     loadFiles();
-    loadGraph();
+    loadGraph(false);
+    refreshIssues();
   };
   ws.onmessage = e => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'ping') return;
     addFeed(ev);
     if (['SYMBOLS_UPDATED', 'GRAPH_UPDATED'].includes(ev.type)) {
-      fetchStatus();
-      loadFiles();
-      loadGraph();
-      if (selectedPath) loadAgentContext(selectedPath);
+      scheduleDashboardRefresh();
+    }
+    if (ev.type === 'SYMBOLS_UPDATED' && issuesScope === 'project' && agentContextView === 'issues') {
+      scheduleIssuesRefresh();
     }
   };
   ws.onclose = () => {
@@ -467,7 +625,10 @@ document.getElementById('file-list').addEventListener('click', e => {
     return;
   }
   const fileRow = e.target.closest('.file-row');
-  if (fileRow?.dataset.path) selectFile(fileRow.dataset.path);
+  if (fileRow?.dataset.path) {
+    if (fileRow.dataset.path === selectedPath) deselectFile();
+    else selectFile(fileRow.dataset.path);
+  }
 });
 
 document.getElementById('tree-expand-all').addEventListener('click', () => {
@@ -479,26 +640,358 @@ document.getElementById('tree-collapse-all').addEventListener('click', () => {
   refreshFileTree();
 });
 
-async function loadGraph() {
-  try {
-    nodeDetailCache.clear();
-    clearPin();
-    const data = await (await fetch('/api/graph?limit=400')).json();
-    graphEdges = data.edges || [];
-    const w = canvas.width, h = canvas.height;
-    graphNodes = (data.nodes || []).map(n => ({
-      ...n,
-      x: Math.random() * (w - 60) + 30,
-      y: Math.random() * (h - 60) + 30,
-      vx: 0, vy: 0,
-      r: n.type === 'class' ? 8 : n.type === 'file' ? 7 : 5,
-    }));
-    if (!animating) { animating = true; tick(); }
-  } catch {}
+function nodeRadius(n) {
+  return n.type === 'class' ? 8 : n.type === 'file' ? 7 : 5;
 }
 
+function mergeGraphLayout(incoming, smooth) {
+  const w = canvas.width, h = canvas.height;
+  const prev = Object.fromEntries(graphNodes.map(n => [n.id, n]));
+  let cx = w / 2, cy = h / 2;
+  if (graphNodes.length) {
+    cx = graphNodes.reduce((s, n) => s + n.x, 0) / graphNodes.length;
+    cy = graphNodes.reduce((s, n) => s + n.y, 0) / graphNodes.length;
+  }
+  return (incoming || []).map(n => {
+    const r = nodeRadius(n);
+    const old = prev[n.id];
+    if (smooth && old) {
+      return { ...n, x: old.x, y: old.y, vx: old.vx * 0.55, vy: old.vy * 0.55, r };
+    }
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 40 + Math.random() * 60;
+    return {
+      ...n,
+      x: Math.max(20, Math.min(w - 20, cx + Math.cos(angle) * dist)),
+      y: Math.max(20, Math.min(h - 20, cy + Math.sin(angle) * dist)),
+      vx: 0, vy: 0, r,
+    };
+  });
+}
+
+function nodeSearchText(n) {
+  const parts = [n.id, n.label, n.file, n.type];
+  if (n.id?.includes(':')) {
+    const tail = n.id.split(':').pop();
+    if (tail) parts.push(tail.replace(/\./g, ' '));
+  }
+  if (repoPath && n.file?.startsWith(repoPath)) {
+    parts.push(n.file.slice(repoPath.length).replace(/^\//, ''));
+  }
+  return parts.filter(Boolean).join(' ');
+}
+
+function isGraphFilterActive() {
+  return !!(
+    graphFilter.query.trim() ||
+    graphFilter.fileOnly ||
+    graphFilter.types.size < GRAPH_NODE_TYPES.length
+  );
+}
+
+function matchesGraphSearch(n, query, useRegex) {
+  const q = (query || '').trim();
+  if (!q) return true;
+
+  const typeMatch = q.match(/^type:\s*(\w+)/i);
+  if (typeMatch) {
+    const want = typeMatch[1].toLowerCase();
+    const t = (n.type || '').toLowerCase();
+    if (want === 'method' || want === 'methods') return t === 'method';
+    if (want === 'function' || want === 'funcs') return t === 'function';
+    if (want === 'class' || want === 'classes') return t === 'class';
+    if (want === 'file' || want === 'files') return t === 'file';
+    if (want === 'module') return t === 'module';
+    if (want === 'decorator' || want === 'decorators') {
+      return (t === 'method' || t === 'function') &&
+        /@|decorator|property|staticmethod|classmethod|cached_property/i.test(nodeSearchText(n));
+    }
+    return t === want;
+  }
+
+  const hay = nodeSearchText(n);
+  if (useRegex) {
+    try {
+      return new RegExp(q, 'i').test(hay);
+    } catch {
+      return hay.toLowerCase().includes(q.toLowerCase());
+    }
+  }
+  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const low = hay.toLowerCase();
+  return terms.every(t => low.includes(t));
+}
+
+function setGraphTypePreset(onlyTypes) {
+  graphFilter.types = new Set(onlyTypes);
+  syncGraphTypeChips();
+  applyGraphFilters();
+}
+
+function nodeInFileScope(n, filePath) {
+  if (!filePath) return true;
+  if (n.file === filePath) return true;
+  if (n.id === `file:${filePath}`) return true;
+  if (n.id && n.id.includes(filePath)) return true;
+  return false;
+}
+
+function initGraphTypeChips() {
+  const el = document.getElementById('graph-type-chips');
+  if (!el || el.dataset.ready) return;
+  el.dataset.ready = '1';
+  const labels = {
+    file: 'files', class: 'classes', method: 'methods', function: 'functions',
+    module: 'modules', component: 'components', url: 'urls',
+  };
+  el.innerHTML = GRAPH_NODE_TYPES.map(t =>
+    `<button type="button" class="graph-type-chip active" data-type="${t}">${labels[t] || t}</button>`
+  ).join('');
+  el.addEventListener('click', e => {
+    const btn = e.target.closest('.graph-type-chip');
+    if (!btn) return;
+    const t = btn.dataset.type;
+    if (graphFilter.types.has(t) && graphFilter.types.size > 1) {
+      graphFilter.types.delete(t);
+      btn.classList.remove('active');
+    } else {
+      graphFilter.types.add(t);
+      btn.classList.add('active');
+    }
+    applyGraphFilters();
+  });
+}
+
+function syncGraphTypeChips() {
+  document.querySelectorAll('.graph-type-chip').forEach(btn => {
+    btn.classList.toggle('active', graphFilter.types.has(btn.dataset.type));
+  });
+}
+
+function populateGraphFileFilter() {
+  const sel = document.getElementById('graph-file-filter');
+  if (!sel) return;
+  const files = new Set();
+  for (const n of graphNodesAll) {
+    if (n.file) files.add(n.file);
+    else if (n.type === 'file' && n.id.startsWith('file:')) files.add(n.id.slice(5));
+  }
+  const sorted = [...files].sort((a, b) => {
+    const ra = repoPath && a.startsWith(repoPath) ? a.slice(repoPath.length) : a;
+    const rb = repoPath && b.startsWith(repoPath) ? b.slice(repoPath.length) : b;
+    return ra.localeCompare(rb);
+  });
+  const cur = graphFilter.fileOnly || sel.value;
+  sel.innerHTML = '<option value="">All files</option>' +
+    sorted.map(f => {
+      let label = f;
+      if (repoPath && f.startsWith(repoPath)) label = f.slice(repoPath.length).replace(/^\//, '') || f;
+      else label = f.split('/').slice(-2).join('/');
+      return `<option value="${escHtml(f)}">${escHtml(label)}</option>`;
+    }).join('');
+  if (cur && sorted.includes(cur)) sel.value = cur;
+  document.getElementById('graph-file-selected')?.classList.toggle('active', !!graphFilter.fileOnly);
+}
+
+function applyGraphFilters() {
+  if (!graphNodesAll.length) {
+    graphNodes = [];
+    graphEdges = [];
+    updateGraphStatsLabel();
+    return;
+  }
+  let nodes = graphNodesAll.filter(n => graphFilter.types.has(n.type));
+  if (graphFilter.fileOnly) {
+    nodes = nodes.filter(n => nodeInFileScope(n, graphFilter.fileOnly));
+  }
+  const primaryMatch = new Set();
+  if (graphFilter.query.trim()) {
+    for (const n of nodes) {
+      if (matchesGraphSearch(n, graphFilter.query, graphFilter.regex)) primaryMatch.add(n.id);
+    }
+    if (graphFilter.includeNeighbors && primaryMatch.size) {
+      const expanded = new Set(primaryMatch);
+      for (const e of graphEdgesAll) {
+        if (expanded.has(e.from)) expanded.add(e.to);
+        if (expanded.has(e.to)) expanded.add(e.from);
+      }
+      nodes = nodes.filter(n => expanded.has(n.id));
+    } else {
+      nodes = nodes.filter(n => primaryMatch.has(n.id));
+    }
+  }
+
+  const hasSearch = !!graphFilter.query.trim();
+  nodes = nodes.map(n => ({
+    ...n,
+    _match: !hasSearch || primaryMatch.has(n.id),
+    _dim: hasSearch && !primaryMatch.has(n.id),
+  }));
+
+  const visible = new Set(nodes.map(n => n.id));
+  graphEdges = graphEdgesAll.filter(e => visible.has(e.from) && visible.has(e.to));
+  graphNodes = mergeGraphLayout(nodes, true);
+  updateGraphStatsLabel();
+  resizeCanvas();
+}
+
+function scheduleGraphFilterApply() {
+  clearTimeout(graphFilterTimer);
+  graphFilterTimer = setTimeout(applyGraphFilters, 180);
+}
+
+function clearGraphFilters() {
+  graphFilter.query = '';
+  graphFilter.regex = false;
+  graphFilter.fileOnly = '';
+  graphFilter.includeNeighbors = true;
+  graphFilter.types = new Set(GRAPH_NODE_TYPES);
+  const search = document.getElementById('graph-search');
+  if (search) search.value = '';
+  const regex = document.getElementById('graph-regex');
+  if (regex) regex.checked = false;
+  const neighbors = document.getElementById('graph-neighbors');
+  if (neighbors) neighbors.checked = true;
+  const fileSel = document.getElementById('graph-file-filter');
+  if (fileSel) fileSel.value = '';
+  syncGraphTypeChips();
+  populateGraphFileFilter();
+  applyGraphFilters();
+}
+
+function updateGraphStatsLabel() {
+  const shown = graphNodes.length;
+  const total = graphNodesAll.length;
+  const edges = graphEdges.length;
+  let label = total && shown !== total
+    ? `${shown}/${total} nodes · ${edges} edges`
+    : `${shown} nodes · ${edges} edges`;
+  const filtering = graphFilter.query || graphFilter.fileOnly
+    || graphFilter.types.size < GRAPH_NODE_TYPES.length;
+  if (filtering) {
+    const m = graphNodes.filter(n => n._match).length;
+    label += graphFilter.query.trim() && m ? ` · ${m} hits` : ' (filtered)';
+  }
+  if (graphExportMeta?.truncated) {
+    label += ` · cap ${graphExportMeta.limit}/${graphExportMeta.total_nodes}`;
+  }
+  document.getElementById('graph-stats').textContent = label;
+}
+
+function scheduleDashboardRefresh() {
+  clearTimeout(dashboardRefreshTimer);
+  dashboardRefreshTimer = setTimeout(() => {
+    fetchStatus();
+    loadFiles();
+    loadGraph(graphNodes.length > 0);
+  }, 900);
+  scheduleContextRefresh();
+}
+
+function scheduleContextRefresh() {
+  clearTimeout(contextRefreshTimer);
+  contextRefreshTimer = setTimeout(() => {
+    if (selectedPath) loadAgentContext(selectedPath);
+    if (issuesScope === 'file' && selectedPath) loadIssuesForFile(selectedPath);
+    else if (issuesScope === 'project' && agentContextView === 'issues') refreshIssues();
+  }, 1400);
+}
+
+async function loadGraph(smooth = false) {
+  if (graphLoading) {
+    graphReloadPending = true;
+    return;
+  }
+  graphLoading = true;
+  try {
+    const data = await (await fetch(`/api/graph?limit=${graphLimit}`)).json();
+    graphExportMeta = data;
+    const incomingIds = new Set((data.nodes || []).map(n => n.id));
+    if (!smooth) {
+      nodeDetailCache.clear();
+      clearPin();
+    } else if (pinnedNodeId && !incomingIds.has(pinnedNodeId)) {
+      clearPin();
+    }
+    graphEdgesAll = data.edges || [];
+    graphNodesAll = data.nodes || [];
+    populateGraphFileFilter();
+    applyGraphFilters();
+    if (!animating) { animating = true; tick(); }
+  } catch {} finally {
+    graphLoading = false;
+    if (graphReloadPending) {
+      graphReloadPending = false;
+      setTimeout(() => loadGraph(true), 50);
+    }
+  }
+}
+
+const graphLimitSelect = document.getElementById('graph-limit-select');
+if (graphLimitSelect) {
+  graphLimitSelect.value = String(
+    [500, 1000, 1500, 2500, 5000, 10000].includes(graphLimit) ? graphLimit : 1500
+  );
+  graphLimitSelect.addEventListener('change', () => {
+    graphLimit = parseInt(graphLimitSelect.value, 10) || 1500;
+    loadGraph(false);
+  });
+}
+
+initGraphTypeChips();
+const graphSearchEl = document.getElementById('graph-search');
+if (graphSearchEl) {
+  graphSearchEl.addEventListener('input', () => {
+    graphFilter.query = graphSearchEl.value;
+    scheduleGraphFilterApply();
+  });
+}
+document.getElementById('graph-regex')?.addEventListener('change', e => {
+  graphFilter.regex = e.target.checked;
+  applyGraphFilters();
+});
+document.getElementById('graph-file-filter')?.addEventListener('change', e => {
+  graphFilter.fileOnly = e.target.value || '';
+  populateGraphFileFilter();
+  applyGraphFilters();
+});
+document.getElementById('graph-file-selected')?.addEventListener('click', () => {
+  if (!selectedPath) return;
+  graphFilter.fileOnly = selectedPath;
+  const sel = document.getElementById('graph-file-filter');
+  if (sel) {
+    populateGraphFileFilter();
+    sel.value = selectedPath;
+  }
+  applyGraphFilters();
+});
+document.getElementById('graph-neighbors')?.addEventListener('change', e => {
+  graphFilter.includeNeighbors = e.target.checked;
+  applyGraphFilters();
+});
+document.getElementById('graph-filter-clear')?.addEventListener('click', clearGraphFilters);
+document.querySelectorAll('.graph-preset').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const p = btn.dataset.preset;
+    if (p === 'method') setGraphTypePreset(['method']);
+    else if (p === 'function') setGraphTypePreset(['function']);
+    else if (p === 'class') setGraphTypePreset(['class']);
+    else if (p === 'file') setGraphTypePreset(['file']);
+  });
+});
+
 let agentContextData = null;
+let issuesData = null;
+let issuesScope = 'project';
+let issuesLimit = 500;
 let agentContextView = 'tree';
+let issuesLoading = false;
+let issuesRefreshTimer = null;
+
+function scheduleIssuesRefresh() {
+  clearTimeout(issuesRefreshTimer);
+  issuesRefreshTimer = setTimeout(() => refreshIssues(), 3000);
+}
 
 function shortNodeId(id) {
   if (!id) return '—';
@@ -635,6 +1128,231 @@ function renderAgentContextTree(data) {
   return html || '<div class="ctx-empty">No context for this file.</div>';
 }
 
+function setRightPanelView(view) {
+  agentContextView = view;
+  document.getElementById('ctx-view-tree').classList.toggle('active', view === 'tree');
+  document.getElementById('ctx-view-raw').classList.toggle('active', view === 'raw');
+  document.getElementById('ctx-view-issues').classList.toggle('active', view === 'issues');
+  const ctxEl = document.getElementById('agent-context');
+  const issuesEl = document.getElementById('issues-panel');
+  if (view === 'issues') {
+    ctxEl.classList.add('hidden');
+    issuesEl.classList.add('visible');
+    paintIssuesPanel();
+    if (!issuesData && !issuesLoading) refreshIssues();
+  } else {
+    ctxEl.classList.remove('hidden');
+    issuesEl.classList.remove('visible');
+    paintAgentContext();
+  }
+}
+
+function updateIssuesBadge(count) {
+  const badge = document.getElementById('issues-tab-badge');
+  if (count > 0) {
+    badge.textContent = count > 99 ? '99+' : String(count);
+    badge.style.display = 'inline';
+  } else {
+    badge.style.display = 'none';
+  }
+}
+
+function relativeIssuePath(filePath) {
+  if (!filePath) return '';
+  if (repoPath && filePath.startsWith(repoPath)) {
+    return filePath.slice(repoPath.length).replace(/^\//, '');
+  }
+  return filePath.split('/').slice(-2).join('/');
+}
+
+function renderIssueCard(issue, showFile = false) {
+  const sev = issue.severity || 'error';
+  const ctx = issue.context || {};
+  const fileLine = showFile && issue.file
+    ? `<div class="issue-meta"><b class="issue-file-link" data-issue-file="${escHtml(issue.file)}">${escHtml(relativeIssuePath(issue.file))}</b></div>`
+    : '';
+  let ctxHtml = '';
+  if (issue.symbol) {
+    ctxHtml += `<div class="issue-meta">symbol: <b>${escHtml(issue.symbol)}</b>`;
+    if (issue.category) ctxHtml += ` · ${escHtml(issue.category)}`;
+    ctxHtml += '</div>';
+  }
+  if (ctx.hint) {
+    ctxHtml += `<div class="issue-ctx"><div class="hint">${escHtml(ctx.hint)}</div></div>`;
+  }
+  const defs = ctx.defined_in_project || [];
+  if (defs.length) {
+    ctxHtml += '<div class="issue-ctx"><b>Defined in project</b><ul style="margin:4px 0 0 14px">';
+    for (const d of defs.slice(0, 8)) {
+      const loc = d.file ? `${d.file.split('/').pop()}:${d.line || '?'}` : '?';
+      ctxHtml += `<li>${escHtml(d.kind || '')} <b>${escHtml(d.name || issue.symbol)}</b> @ ${escHtml(loc)}</li>`;
+    }
+    ctxHtml += '</ul></div>';
+  } else if (ctx.is_undefined_in_project && issue.category === 'undefined') {
+    ctxHtml += '<div class="issue-ctx">Not found in Cortex index (undefined project-wide).</div>';
+  }
+  const refs = ctx.references_in_project || [];
+  if (refs.length) {
+    ctxHtml += `<div class="issue-ctx"><b>References</b> (${refs.length})<ul style="margin:4px 0 0 14px">`;
+    for (const r of refs.slice(0, 6)) {
+      const loc = r.from_file ? `${r.from_file.split('/').pop()}:${r.line || '?'}` : '?';
+      ctxHtml += `<li>${escHtml(r.from_symbol || '?')} @ ${escHtml(loc)}</li>`;
+    }
+    ctxHtml += '</ul></div>';
+  }
+  const src = issue.source ? `<span style="color:var(--muted)">via ${escHtml(issue.source)}</span>` : '';
+  return `<div class="issue-card ${escHtml(sev)}">
+    ${fileLine}
+    <div class="issue-head">
+      <span class="issue-sev ${escHtml(sev)}">${escHtml(sev)}</span>
+      ${issue.code ? `<span class="issue-code">${escHtml(issue.code)}</span>` : ''}
+      <span class="issue-loc">L${issue.line || '?'}:${issue.column || '?'}</span>
+    </div>
+    <div class="issue-msg">${escHtml(issue.message || '')}</div>
+    ${ctxHtml}
+    <div class="issue-meta">${src}</div>
+  </div>`;
+}
+
+function issuesToolbarHtml() {
+  const fileDisabled = !selectedPath ? ' disabled' : '';
+  return `<div class="issues-toolbar">
+    <button type="button" id="issues-scope-project" class="${issuesScope === 'project' ? 'active' : ''}">Project</button>
+    <button type="button" id="issues-scope-file" class="${issuesScope === 'file' ? 'active' : ''}"${fileDisabled}>This file</button>
+    <select id="issues-limit-select" title="Max issues">
+      <option value="100">100</option>
+      <option value="300">300</option>
+      <option value="500" selected>500</option>
+      <option value="1000">1000</option>
+      <option value="2000">2000</option>
+    </select>
+    <button type="button" id="issues-refresh">↻ Scan</button>
+  </div>`;
+}
+
+function renderIssuesGrouped(issues) {
+  const byFile = {};
+  for (const issue of issues) {
+    const f = issue.file || '(unknown)';
+    if (!byFile[f]) byFile[f] = [];
+    byFile[f].push(issue);
+  }
+  const files = Object.keys(byFile).sort();
+  let html = '';
+  for (const f of files) {
+    const rel = relativeIssuePath(f);
+    html += `<div class="issue-file-head" data-issue-file="${escHtml(f)}">
+      <span class="issue-file-link">${escHtml(rel)}</span> <span style="color:var(--muted)">(${byFile[f].length})</span>
+    </div>`;
+    html += byFile[f].map(i => renderIssueCard(i, false)).join('');
+  }
+  return html;
+}
+
+function paintIssuesPanel() {
+  const el = document.getElementById('issues-panel');
+  const toolbar = issuesToolbarHtml();
+  if (issuesLoading) {
+    el.innerHTML = toolbar + '<div class="ctx-empty">Scanning project for issues…</div>';
+    return;
+  }
+  if (!issuesData) {
+    el.innerHTML = toolbar + '<div class="ctx-empty">Click ↻ Scan to load project issues.</div>';
+    return;
+  }
+  if (issuesData.error) {
+    el.innerHTML = toolbar + `<div class="ctx-empty">${escHtml(issuesData.error)}</div>`;
+    return;
+  }
+  const issues = issuesData.issues || [];
+  const tools = issuesData.tools_available || {};
+  const toolBits = Object.entries(tools).filter(([, v]) => v).map(([k]) => k).join(', ') || 'builtin only';
+  const scope = issuesData.scope || issuesScope;
+  let summary = '';
+  if (scope === 'project') {
+    summary = `${issues.length} issue(s)`;
+    if (issuesData.files_with_issues != null) {
+      summary += ` in ${issuesData.files_with_issues} file(s)`;
+    }
+    if (issuesData.files_indexed != null) {
+      summary += ` · ${issuesData.files_indexed} indexed`;
+    }
+    if (issuesData.truncated) summary += ` · capped at ${issuesData.limit || issuesLimit}`;
+  } else {
+    summary = `${issues.length} issue(s) in file`;
+  }
+  if (!issues.length) {
+    el.innerHTML = toolbar + `<div class="ctx-empty">No issues found.</div>
+      <div class="issue-tools">${escHtml(summary)} · analyzers: ${escHtml(toolBits)}</div>`;
+    return;
+  }
+  const body = scope === 'project'
+    ? renderIssuesGrouped(issues)
+    : issues.map(i => renderIssueCard(i, false)).join('');
+  el.innerHTML = toolbar + body
+    + `<div class="issue-tools">${escHtml(summary)} · analyzers: ${escHtml(toolBits)}</div>`;
+}
+
+document.getElementById('issues-panel').addEventListener('click', e => {
+  const id = e.target.id;
+  if (id === 'issues-scope-project') {
+    issuesScope = 'project';
+    refreshIssues();
+    return;
+  }
+  if (id === 'issues-scope-file' && selectedPath) {
+    issuesScope = 'file';
+    loadIssuesForFile(selectedPath);
+    return;
+  }
+  if (id === 'issues-refresh') {
+    refreshIssues();
+    return;
+  }
+  const link = e.target.closest('[data-issue-file]');
+  if (link?.dataset.issueFile) selectFile(link.dataset.issueFile);
+});
+document.getElementById('issues-panel').addEventListener('change', e => {
+  if (e.target.id === 'issues-limit-select') {
+    issuesLimit = parseInt(e.target.value, 10) || 500;
+    if (issuesScope === 'project') refreshIssues();
+  }
+});
+
+async function refreshIssues() {
+  if (issuesScope === 'file' && selectedPath) {
+    await loadIssuesForFile(selectedPath);
+    return;
+  }
+  issuesScope = 'project';
+  issuesLoading = true;
+  if (agentContextView === 'issues') paintIssuesPanel();
+  try {
+    issuesData = await (await fetch(`/api/issues?limit=${issuesLimit}`)).json();
+    updateIssuesBadge(issuesData.issue_count || (issuesData.issues || []).length);
+  } catch (e) {
+    issuesData = { error: String(e), issues: [] };
+    updateIssuesBadge(0);
+  }
+  issuesLoading = false;
+  if (agentContextView === 'issues') paintIssuesPanel();
+}
+
+async function loadIssuesForFile(path) {
+  issuesScope = 'file';
+  issuesLoading = true;
+  if (agentContextView === 'issues') paintIssuesPanel();
+  try {
+    issuesData = await (await fetch(`/api/issues?path=${encodeURIComponent(path)}`)).json();
+    updateIssuesBadge(issuesData.issue_count || (issuesData.issues || []).length);
+  } catch (e) {
+    issuesData = { error: String(e), issues: [] };
+    updateIssuesBadge(0);
+  }
+  issuesLoading = false;
+  if (agentContextView === 'issues') paintIssuesPanel();
+}
+
 function paintAgentContext() {
   const el = document.getElementById('agent-context');
   if (agentContextView === 'raw') {
@@ -647,7 +1365,7 @@ function paintAgentContext() {
   el.className = 'ctx-tree';
   el.innerHTML = agentContextData
     ? renderAgentContextTree(agentContextData)
-    : '<div class="ctx-empty">Select a file to see indexed metadata and graph connections.</div>';
+    : '<div class="ctx-empty">Select a file in the tree — click again or × to clear.</div>';
 }
 
 document.getElementById('agent-context').addEventListener('click', e => {
@@ -661,18 +1379,9 @@ document.getElementById('agent-context').addEventListener('click', e => {
   chev.textContent = ch.classList.contains('open') ? '▼' : '▶';
 });
 
-document.getElementById('ctx-view-tree').addEventListener('click', () => {
-  agentContextView = 'tree';
-  document.getElementById('ctx-view-tree').classList.add('active');
-  document.getElementById('ctx-view-raw').classList.remove('active');
-  paintAgentContext();
-});
-document.getElementById('ctx-view-raw').addEventListener('click', () => {
-  agentContextView = 'raw';
-  document.getElementById('ctx-view-raw').classList.add('active');
-  document.getElementById('ctx-view-tree').classList.remove('active');
-  paintAgentContext();
-});
+document.getElementById('ctx-view-tree').addEventListener('click', () => setRightPanelView('tree'));
+document.getElementById('ctx-view-raw').addEventListener('click', () => setRightPanelView('raw'));
+document.getElementById('ctx-view-issues').addEventListener('click', () => setRightPanelView('issues'));
 
 async function loadAgentContext(path) {
   let label = path;
@@ -691,17 +1400,52 @@ async function loadAgentContext(path) {
   }
 }
 
+function updateSelectionChrome() {
+  const btn = document.getElementById('ctx-deselect');
+  if (selectedPath) btn.classList.add('visible');
+  else btn.classList.remove('visible');
+}
+
+function deselectFile() {
+  selectedPath = null;
+  agentContextData = null;
+  if (issuesScope === 'file') {
+    issuesData = null;
+    updateIssuesBadge(0);
+  }
+  document.getElementById('ctx-label').textContent = 'select a file';
+  updateSelectionChrome();
+  paintAgentContext();
+  paintIssuesPanel();
+  refreshFileTree();
+}
+
 function selectFile(path) {
   selectedPath = path;
+  if (issuesScope === 'file') issuesData = null;
+  updateSelectionChrome();
+  graphNodes.forEach(n => {
+    if (n.file === path || n.id === `file:${path}`) n._sel = true;
+    else delete n._sel;
+  });
   const rel = repoPath && path.startsWith(repoPath)
     ? path.slice(repoPath.length).replace(/^\//, '')
     : path;
   expandAncestors(rel);
   refreshFileTree();
   loadAgentContext(path);
+  if (issuesScope === 'file') loadIssuesForFile(path);
   const node = graphNodes.find(n => n.file === path || n.id === `file:${path}`);
   if (node) { node.x = canvas.width / 2; node.y = canvas.height / 2; }
 }
+
+document.getElementById('ctx-deselect').addEventListener('click', e => {
+  e.stopPropagation();
+  deselectFile();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && selectedPath) deselectFile();
+});
 
 function canvasCoords(e) {
   const rect = canvas.getBoundingClientRect();
@@ -1011,6 +1755,7 @@ function tick() {
   graphEdges.forEach(e => {
     const a = byId[e.from], b = byId[e.to];
     if (!a || !b) return;
+    const edgeDim = (a._dim || b._dim);
     const pinNode = getPinnedNode();
     const isPinned = pinnedEdgeKey && edgeHoverKey(e) === pinnedEdgeKey;
     const isHover = hoverEdge === e && !isPinned;
@@ -1021,7 +1766,9 @@ function tick() {
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.strokeStyle = EDGE_COLORS[e.type] || '#484f58';
-    ctx.globalAlpha = (isPinned || isHover) ? 1 : (isPinnedRelated || isHoverRelated) ? 0.85 : 0.35;
+    let alpha = (isPinned || isHover) ? 1 : (isPinnedRelated || isHoverRelated) ? 0.85 : 0.35;
+    if (edgeDim && !isPinned && !isHover) alpha *= 0.35;
+    ctx.globalAlpha = alpha;
     ctx.lineWidth = (isPinned || isHover) ? 3.5 : (isPinnedRelated || isHoverRelated) ? 2.5 : (e.type === 'contains' ? 1 : 1.5);
     ctx.stroke();
     ctx.globalAlpha = 1;
@@ -1035,11 +1782,14 @@ function tick() {
     const isPinnedNeighbor = pinEdge && (pinEdge.from === n.id || pinEdge.to === n.id);
     const isHoverNeighbor = hoverEdge && edgeHoverKey(hoverEdge) !== pinnedEdgeKey &&
       (hoverEdge.from === n.id || hoverEdge.to === n.id);
-    const radius = n.r + (sel ? 2 : 0) + (isPinned ? 5 : isHover ? 4 : (isPinnedNeighbor || isHoverNeighbor) ? 2 : 0);
+    const radius = n.r + (sel ? 2 : 0) + (isPinned ? 5 : isHover ? 4 : (isPinnedNeighbor || isHoverNeighbor) ? 2 : 0)
+      + (n._match && isGraphFilterActive() ? 2 : 0);
     ctx.beginPath();
     ctx.arc(n.x, n.y, radius, 0, Math.PI * 2);
     ctx.fillStyle = TYPE_COLORS[n.type] || '#8b949e';
+    ctx.globalAlpha = n._dim && !isPinned && !isHover ? 0.28 : 1;
     ctx.fill();
+    ctx.globalAlpha = 1;
     if (isPinned) {
       ctx.strokeStyle = '#58a6ff';
       ctx.lineWidth = 3;
@@ -1054,12 +1804,12 @@ function tick() {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
-    const labelNode = isHover ? n : (isPinned ? n : null);
+    const labelNode = isHover ? n : (isPinned ? n : (n._match && isGraphFilterActive() ? n : null));
     if (labelNode?.label) {
-      ctx.fillStyle = isPinned ? '#58a6ff' : '#e6edf3';
+      ctx.fillStyle = isPinned ? '#58a6ff' : (n._dim ? '#6e7681' : '#e6edf3');
       ctx.font = '11px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(String(labelNode.label).slice(0, 22), n.x, n.y - radius - 6);
+      ctx.fillText(String(labelNode.label).slice(0, 28), n.x, n.y - radius - 6);
     }
   });
 
