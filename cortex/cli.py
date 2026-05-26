@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 import sys
@@ -27,11 +28,12 @@ def _load_config(config_path: str | None = None):
 
 
 def _ensure_cortexignore(project_root: Path) -> None:
+    from core.config_paths import cortexignore_path
     from core.watcher.cortexignore_setup import ensure_cortexignore
 
-    path = project_root / ".cortexignore"
+    path = cortexignore_path(project_root)
     if ensure_cortexignore(project_root):
-        console.print(f"[green]created[/green] {path} — add folders/files to exclude from indexing")
+        console.print(f"[green]created[/green] {path} — add paths to exclude from indexing")
     elif not path.exists():
         console.print(f"[yellow]could not create {path}[/yellow]")
 
@@ -42,7 +44,7 @@ def main():
 
 
 @main.command()
-@click.option("--config", default=None, help="Path to cortex.toml")
+@click.option("--config", default=None, help="Path to cortex.toml (default: .cortex/cortex.toml)")
 def start(config):
     """Start the Cortex daemon."""
     cfg = _load_config(config)
@@ -122,31 +124,260 @@ def restart(config):
 
 
 @main.command()
-def init():
-    """Initialize Cortex in the current repository."""
-    cwd = Path.cwd()
+@click.option("-y", "--yes", is_flag=True, help="Use defaults only (no prompts)")
+@click.option("--name", "project_name", default=None, help="Project display name")
+@click.option("--port", default=None, type=int, help="Daemon HTTP port (default 7070)")
+@click.option("--repo-path", default=None, help="Directory to index, relative to project root")
+@click.option("--skills", default=None, help="Comma-separated skills (e.g. python,django)")
+@click.option("--log-level", default=None, type=click.Choice(["debug", "info", "warning", "error"]))
+@click.option("--force", is_flag=True, help="Overwrite existing .cortex/cortex.toml")
+def init(project_name, port, repo_path, skills, log_level, yes, force):
+    """Initialize Cortex: create .cortex/cortex.toml with project settings."""
+    from core.config_paths import CONFIG_IN_CORTEX
+    from core.init_setup import collect_init_settings, write_init_config
+
+    cwd = Path.cwd().resolve()
+    config_path = cwd / CONFIG_IN_CORTEX
+    legacy = cwd / "cortex.toml"
+
+    if config_path.exists() and not force:
+        if not click.confirm(
+            f"{config_path} already exists. Overwrite?",
+            default=False,
+        ):
+            console.print("[yellow]Init cancelled[/yellow]")
+            raise SystemExit(0)
+
+    settings = collect_init_settings(
+        cwd,
+        name=project_name,
+        port=port,
+        repo_path=repo_path,
+        skills=skills,
+        log_level=log_level,
+        non_interactive=yes,
+    )
+    write_init_config(cwd, settings)
+
     cortex_dir = cwd / ".cortex"
-    toml_path = cwd / "cortex.toml"
-
-    if toml_path.exists():
-        console.print("[yellow]cortex.toml already exists[/yellow]")
-    else:
-        template = (Path(__file__).parent.parent / "cortex.toml").read_text()
-        content = template.replace('name = "my-project"', f'name = "{cwd.name}"', 1)
-        toml_path.write_text(content)
-        console.print(f"[green]created[/green] {toml_path}")
-        console.print(f"[dim]Watching project:[/dim] {cwd.resolve()}")
-
     cortex_dir.mkdir(exist_ok=True)
     (cortex_dir / "logs").mkdir(exist_ok=True)
-    console.print(f"[green]created[/green] {cortex_dir}")
 
     _ensure_cortexignore(cwd)
-    if (cwd / ".cortexignore").exists():
-        console.print(f"[dim].cortexignore[/dim] at {cwd / '.cortexignore'}")
 
-    console.print("\n[bold]Run [cyan]cortex start[/cyan] to begin.[/bold]")
-    console.print("[dim]Edit .cortexignore to skip folders (same idea as .gitignore).[/dim]")
+    console.print()
+    console.print(f"[green]✓[/green] Config: {config_path}")
+    console.print(f"  [dim]name:[/dim]      {settings.project_name}")
+    console.print(f"  [dim]repo_path:[/dim] {settings.repo_path}")
+    console.print(f"  [dim]port:[/dim]      {settings.port}")
+    console.print(
+        f"  [dim]skills:[/dim]    {', '.join(settings.skills) if settings.skills else '(none)'}"
+    )
+
+    if legacy.exists():
+        console.print(
+            "[dim]Legacy ./cortex.toml present — only .cortex/cortex.toml is used[/dim]"
+        )
+
+    if settings.skills:
+        synced = _sync_agent_rules_after_skills(cwd)
+        if synced:
+            _print_rules_sync(synced)
+
+    console.print("\n[bold]Next:[/bold]")
+    console.print("  1. [cyan]cortex start[/cyan]")
+    console.print("  2. [cyan]cortex add cursor[/cyan]  (or claude)")
+    if settings.skills:
+        console.print("  3. [cyan]cortex restart[/cyan]  (after add, if daemon already running)")
+
+
+@main.command("add")
+@click.argument("agent", type=click.Choice(["cursor", "claude", "cline", "continue"]))
+@click.option("--config", default=None, help="Path to cortex.toml (project root inferred)")
+def add_agent(agent, config):
+    """Wire Cortex MCP + agent rules for Cursor, Claude Code, Cline, or Continue."""
+    from core.integrations import install_agent
+
+    root = Path.cwd()
+    port = 7070
+    try:
+        cfg = _load_config(config)
+        root = cfg.project_root
+        port = cfg.daemon.port
+    except Exception:
+        pass
+
+    result = install_agent(root, agent)
+    if not result.ok:
+        console.print(f"[red]{result.message}[/red]")
+        raise SystemExit(1)
+    console.print(f"[green]✓[/green] {result.message}")
+    for path in result.files_written:
+        console.print(f"  [dim]wrote[/dim] {path}")
+    for w in result.warnings:
+        console.print(f"  [yellow]{w}[/yellow]")
+    console.print(
+        f"[dim]When Cursor/Claude connects MCP, dashboard starts at "
+        f"[cyan]http://127.0.0.1:{port}[/cyan]. "
+        "For live file indexing run [cyan]cortex start[/cyan] (optional).[/dim]"
+    )
+
+
+@main.command("remove")
+@click.argument("agent", type=click.Choice(["cursor", "claude", "cline", "continue"]))
+@click.option("--config", default=None)
+def remove_agent_cmd(agent, config):
+    """Remove Cortex agent integration files installed by `cortex add`."""
+    from core.integrations import remove_agent
+
+    if config:
+        root = _load_config(config).project_root
+    else:
+        root = Path.cwd()
+
+    result = remove_agent(root, agent)
+    if not result.ok:
+        console.print(f"[red]{result.message}[/red]")
+        raise SystemExit(1)
+    console.print(f"[green]✓[/green] {result.message}")
+    for path in result.files_written:
+        console.print(f"  [dim]removed/updated[/dim] {path}")
+
+
+@main.group()
+def agents():
+    """Manage AI agent integrations (Cursor, Claude Code, …)."""
+
+
+@agents.command("list")
+@click.option("--config", default=None)
+def agents_list(config):
+    """Show which agents have Cortex wired in this project."""
+    from core.integrations import list_agent_ids, status_agents
+
+    if config:
+        root = _load_config(config).project_root
+    else:
+        root = Path.cwd()
+
+    statuses = status_agents(root)
+    t = Table("Agent", "Installed", "MCP", "Rules")
+    for aid in list_agent_ids():
+        s = statuses[aid]
+        inst = "✓" if s["installed"] else "—"
+        t.add_row(
+            s["display_name"],
+            inst,
+            s["mcp_path"] or "—",
+            s["rules_path"] or "—",
+        )
+    console.print(t)
+    from core.config_paths import has_cortex_config
+
+    if not has_cortex_config(root):
+        console.print("[yellow]No .cortex/cortex.toml — run cortex init[/yellow]")
+
+
+@agents.command("reload-mcp")
+@click.option("--config", default=None)
+@click.option(
+    "--rewrite-config",
+    is_flag=True,
+    help="Rewrite mcp.json (Cursor may disable MCP — turn it back on in Settings)",
+)
+def agents_reload_mcp(config, rewrite_config):
+    """Skills reload via .cortex/cortex.toml automatically; use --rewrite-config only if needed."""
+    cfg = _load_config(config) if config else None
+    root = cfg.project_root if cfg else Path.cwd()
+
+    if rewrite_config:
+        from core.integrations.installer import rewrite_mcp_config_files
+
+        updated = rewrite_mcp_config_files(root)
+        if not updated:
+            console.print("[yellow]No MCP config found. Run `cortex add cursor`.[/yellow]")
+            raise SystemExit(1)
+        for _, path in updated:
+            console.print(f"[green]✓[/green] {path}")
+        console.print(
+            "[yellow]If Cursor disabled Cortex MCP, enable it again in Settings → MCP.[/yellow]"
+        )
+    else:
+        cfg.config_path.touch()
+        console.print(
+            "[green]✓[/green] Touched .cortex/cortex.toml — "
+            "running cortex serve reloads tools in ~1s (mcp.json unchanged)."
+        )
+
+
+@agents.command("fix-mcp")
+@click.option("--config", default=None)
+def agents_fix_mcp(config):
+    """Rewrite MCP config to use project .venv (fixes Cursor spawn cortex ENOENT)."""
+    from core.integrations.installer import build_cortex_mcp_server, load_state
+    from core.integrations.registry import AGENTS
+    import json
+
+    cfg = _load_config(config) if config else None
+    root = cfg.project_root if cfg else Path.cwd()
+    state = load_state(root)
+    if not state.get("agents"):
+        console.print("[yellow]Run `cortex add cursor` first.[/yellow]")
+        raise SystemExit(1)
+
+    mcp = build_cortex_mcp_server(root)
+    for agent_id in state.get("agents", {}):
+        agent = AGENTS.get(agent_id)
+        if not agent or not agent.mcp_file:
+            continue
+        path = root / agent.mcp_file
+        data = {}
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                data = {}
+        data.setdefault("mcpServers", {})["cortex"] = mcp
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        console.print(f"[green]✓[/green] {agent.mcp_file}")
+        console.print(f"  [dim]command:[/dim] {mcp['command']}")
+        console.print(f"  [dim]cwd:[/dim]     {mcp.get('cwd', root)}")
+    console.print("[dim]Reload MCP in Cursor Settings → MCP.[/dim]")
+
+
+@agents.command("sync")
+@click.option("--config", default=None)
+def agents_sync(config):
+    """Rewrite agent rule files from skills/<name>/prompts/*.md for active skills."""
+    if config:
+        root = _load_config(config).project_root
+    else:
+        root = Path.cwd()
+
+    from core.integrations import sync_installed_agent_rules
+    from core.integrations.rules_sync import read_active_skills
+
+    active = read_active_skills(root)
+    if not active:
+        console.print("[yellow]No active skills — cortex skills add <name>[/yellow]")
+    else:
+        console.print(f"[dim]Active skills:[/dim] {', '.join(active)}")
+
+    synced = sync_installed_agent_rules(root)
+    if synced:
+        for agent_id, files in synced:
+            skill_files = [f for f in files if "cortex-skill-" in f]
+            console.print(f"[green]✓[/green] {agent_id}: {len(skill_files)} prompt rule file(s)")
+            for f in sorted(skill_files):
+                console.print(f"  [dim]{f}[/dim]")
+    else:
+        console.print(
+            "[yellow]No agent detected. Run `cortex add cursor` or ensure .cursor/mcp.json exists.[/yellow]"
+        )
+
+
+main.add_command(agents)
 
 
 @main.command("find-symbol")
@@ -282,7 +513,7 @@ def skills_list(config):
         active = r.json()
     except Exception:
         active = []
-    available = [p.name for p in (Path(__file__).parent.parent / "skills").iterdir() if p.is_dir()]
+    available = _discover_skill_names()
     t = Table("Skill", "Status", "Version")
     for name in sorted(set(available) | {s["name"] for s in active}):
         match = next((s for s in active if s["name"] == name), None)
@@ -291,7 +522,19 @@ def skills_list(config):
         else:
             t.add_row(name, "available", "—")
     console.print(t)
-    console.print("\nUse [cyan]cortex skills add <name>[/cyan] or edit [cyan]skills.active[/cyan] in cortex.toml")
+    console.print("\nUse [cyan]cortex skills add <name>[/cyan] or edit [cyan].cortex/cortex.toml[/cyan]")
+
+
+def _discover_skill_names(skills_dir: Path | None = None) -> list[str]:
+    if skills_dir is not None:
+        return sorted(
+            p.name
+            for p in skills_dir.iterdir()
+            if p.is_dir() and not p.name.startswith(("_", "."))
+        )
+    from core.init_setup import discover_skill_names
+
+    return discover_skill_names()
 
 
 def _read_active_skills(config_path: Path) -> list[str]:
@@ -300,48 +543,128 @@ def _read_active_skills(config_path: Path) -> list[str]:
         return tomllib.load(f).get("skills", {}).get("active", [])
 
 
+def _sync_agent_rules_after_skills(project_root: Path) -> list[tuple[str, list[str]]]:
+    from core.integrations import sync_installed_agent_rules
+
+    return sync_installed_agent_rules(project_root)
+
+
+def _after_skill_change(cfg, *, restart_daemon: bool = False) -> None:
+    from core.daemon.pid import PidFile
+
+    # Do not rewrite .cursor/mcp.json here — Cursor treats that as config change and
+    # disables MCP (server_disabled). Skills reload via .cortex/cortex.toml watcher.
+    console.print(
+        "[dim]MCP tools reload automatically from .cortex/cortex.toml "
+        "(keep Cortex enabled in Settings → MCP).[/dim]"
+    )
+    if not PidFile(cfg.daemon.pid_file).is_running():
+        console.print("[dim]Optional indexer: [cyan]cortex start[/cyan][/dim]")
+
+    if restart_daemon:
+        pid_file = PidFile(cfg.daemon.pid_file)
+        if pid_file.is_running():
+            ctx = click.get_current_context(silent=True)
+            if ctx:
+                ctx.invoke(restart, config=str(cfg.config_path))
+            else:
+                console.print("[dim]Run [cyan]cortex restart[/cyan] to restart the daemon[/dim]")
+
+
+def _print_rules_sync(synced: list[tuple[str, list[str]]]) -> None:
+    if synced:
+        for agent_id, files in synced:
+            console.print(
+                f"  [dim]refreshed rules for[/dim] {agent_id}: {', '.join(files)}"
+            )
+    else:
+        console.print(
+            "  [dim]no agent integration installed — "
+            "run `cortex add cursor` (or claude) to wire rules[/dim]"
+        )
+
+
 def _write_active_skills(config_path: Path, active: list[str]) -> None:
     import re
-    text = config_path.read_text()
-    body = ",\n".join(f'  "{s}"' for s in active)
-    block = f"[skills]\nactive = [\n{body}\n]"
-    if re.search(r"\[skills\]", text):
-        text = re.sub(
-            r"\[skills\]\s*\nactive\s*=\s*\[[^\]]*\]",
-            block,
-            text,
-            count=1,
-            flags=re.DOTALL,
-        )
-    else:
-        text = text.rstrip() + "\n\n" + block + "\n"
-    config_path.write_text(text)
+
+    text = config_path.read_text(encoding="utf-8")
+    formatted = ", ".join(f'"{s}"' for s in active)
+    replacement = f"active = [{formatted}]"
+
+    new_text, count = re.subn(
+        r"^active\s*=\s*\[.*\]\s*$",
+        replacement,
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if count == 0:
+        if re.search(r"^\[skills\]\s*$", text, re.MULTILINE):
+            new_text = re.sub(
+                r"^(\[skills\]\s*)$",
+                r"\1\n" + replacement,
+                text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        else:
+            new_text = text.rstrip() + f"\n\n[skills]\n{replacement}\n"
+    config_path.write_text(new_text, encoding="utf-8")
 
 
 @skills.command("add")
-@click.argument("name")
+@click.argument("names", nargs=-1, required=True)
 @click.option("--config", default=None)
-def skills_add(name, config):
-    """Activate a skill in cortex.toml."""
+@click.option(
+    "--restart-daemon",
+    is_flag=True,
+    help="Restart cortexd after updating skills (MCP still needs editor reload)",
+)
+def skills_add(names, config, restart_daemon):
+    """Activate skills in .cortex/cortex.toml (e.g. cortex skills add django python)."""
     cfg = _load_config(config)
-    available = [p.name for p in (Path(__file__).parent.parent / "skills").iterdir() if p.is_dir()]
-    if name not in available:
-        console.print(f"[red]Unknown skill '{name}'. Available: {', '.join(sorted(available))}[/red]")
-        raise SystemExit(1)
+    available = _discover_skill_names()
     active = _read_active_skills(cfg.config_path)
-    if name in active:
-        console.print(f"[yellow]{name} is already active[/yellow]")
-        return
-    active.append(name)
-    _write_active_skills(cfg.config_path, active)
-    console.print(f"[green]Added '{name}'[/green]. Run [cyan]cortex restart[/cyan] to load it.")
+    added: list[str] = []
+
+    from core.integrations.rules_sync import list_prompt_files
+
+    for name in names:
+        if name not in available:
+            console.print(
+                f"[red]Unknown skill '{name}'. Available: {', '.join(sorted(available))}[/red]"
+            )
+            raise SystemExit(1)
+        if name in active:
+            console.print(f"[yellow]{name} is already active — refreshing rules[/yellow]")
+        else:
+            active.append(name)
+            added.append(name)
+        prompts = list_prompt_files(cfg.project_root, name)
+        if prompts:
+            console.print(f"  [dim]{name} prompts:[/dim] " + ", ".join(p.name for p in prompts))
+        else:
+            console.print(f"  [yellow]{name}: no files in skills/{name}/prompts/*.md[/yellow]")
+
+    if added:
+        _write_active_skills(cfg.config_path, active)
+        console.print(
+            f"[green]Updated .cortex/cortex.toml[/green] — active: {', '.join(active)}"
+        )
+
+    synced = _sync_agent_rules_after_skills(cfg.project_root)
+    if added:
+        console.print(f"[green]Added:[/green] {', '.join(added)}")
+    _print_rules_sync(synced)
+    _after_skill_change(cfg, restart_daemon=restart_daemon)
 
 
 @skills.command("remove")
 @click.argument("name")
 @click.option("--config", default=None)
-def skills_remove(name, config):
-    """Deactivate a skill in cortex.toml."""
+@click.option("--restart-daemon", is_flag=True, help="Restart cortexd after removing a skill")
+def skills_remove(name, config, restart_daemon):
+    """Deactivate a skill in .cortex/cortex.toml."""
     cfg = _load_config(config)
     active = _read_active_skills(cfg.config_path)
     if name not in active:
@@ -349,18 +672,25 @@ def skills_remove(name, config):
         return
     active = [s for s in active if s != name]
     _write_active_skills(cfg.config_path, active)
-    console.print(f"[green]Removed '{name}'[/green]. Run [cyan]cortex restart[/cyan].")
+    synced = _sync_agent_rules_after_skills(cfg.project_root)
+    console.print(f"[green]Removed '{name}'[/green]")
+    _print_rules_sync(synced)
+    _after_skill_change(cfg, restart_daemon=restart_daemon)
 
 
 @skills.command("reload")
 @click.argument("name", required=False)
 @click.option("--config", default=None)
 def skills_reload(name, config):
-    """Reload skills (restart daemon; optional skill name for messaging only)."""
-    ctx = click.get_current_context()
+    """Refresh agent rules and hot-reload skills (touches config for watchers)."""
+    cfg = _load_config(config)
     if name:
-        console.print(f"[dim]Reloading all active skills (including {name})…[/dim]")
-    ctx.invoke(restart, config=config)
+        console.print(f"[dim]Reloading skills (including {name})…[/dim]")
+    synced = _sync_agent_rules_after_skills(cfg.project_root)
+    _print_rules_sync(synced)
+    # Bump mtime so cortexd / cortex serve config watchers reload
+    cfg.config_path.touch()
+    _after_skill_change(cfg)
 
 
 main.add_command(skills)
@@ -427,8 +757,13 @@ def reindex(full, config):
 
 @main.command("serve")
 @click.option("--config", default=None)
-def serve(config):
-    """Serve MCP over stdio (for AI agent integration)."""
+@click.option(
+    "--with-http/--no-http",
+    default=True,
+    help="Start dashboard/API on daemon port (default: on when Cursor/Claude loads MCP)",
+)
+def serve(config, with_http):
+    """Serve MCP over stdio; optionally run the HTTP dashboard in the same process."""
     cfg = _load_config(config)
     _setup_logging("warning")
 
@@ -438,8 +773,16 @@ def serve(config):
     from core.skill_loader.loader_core import LoaderCore
     from core.graph.graph_engine import GraphEngine
     from core.mcp.mcp_server import McpServer
+    from core.http.http_server import HttpServer
+    from core.http.port_check import is_cortex_http_running
+
+    port = cfg.daemon.port
+    dashboard_url = f"http://127.0.0.1:{port}"
 
     async def run():
+        from core.config_paths import read_active_skills
+        from core.config_reload import watch_project_config
+
         storage = StorageManager(cfg.storage)
         await storage.initialize()
         graph = GraphEngine(cfg.storage)
@@ -447,7 +790,7 @@ def serve(config):
         core = LoaderCore(cfg, storage, graph)
         skill_loader = SkillLoader(cfg.skills, core)
         await skill_loader.load_all()
-        server = McpServer(
+        mcp = McpServer(
             storage=storage,
             skill_loader=skill_loader,
             transport="stdio",
@@ -455,7 +798,48 @@ def serve(config):
             repo_path=cfg.repo_path,
             project_name=cfg.project_name,
         )
-        await server.serve_stdio()
+
+        http_server: HttpServer | None = None
+        http_task: asyncio.Task | None = None
+
+        if with_http:
+            if is_cortex_http_running(port):
+                logging.getLogger(__name__).info(
+                    "HTTP already running at %s (cortex start) — MCP only in this process",
+                    dashboard_url,
+                )
+            else:
+                http_server = HttpServer(
+                    port=port,
+                    storage=storage,
+                    skill_loader=skill_loader,
+                    graph_engine=graph,
+                    repo_path=cfg.repo_path,
+                    project_name=cfg.project_name,
+                )
+                http_task = asyncio.create_task(http_server.run(), name="cortex-http")
+                logging.getLogger(__name__).info("dashboard: %s", dashboard_url)
+
+        async def on_config_change() -> None:
+            active = read_active_skills(cfg.project_root)
+            await mcp.reload_skills(active)
+
+        watch_task = asyncio.create_task(
+            watch_project_config(cfg.project_root, on_config_change),
+            name="cortex-mcp-config-watch",
+        )
+        try:
+            await mcp.serve_stdio()
+        finally:
+            watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watch_task
+            if http_server is not None:
+                http_server.stop()
+            if http_task is not None:
+                http_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await http_task
         storage.stop()
 
     asyncio.run(run())

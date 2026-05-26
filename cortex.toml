@@ -12,8 +12,7 @@ pid_file = ".cortex/cortex.pid"
 [skills]
 # Available: python, django, celery, react, nextjs, typescript
 # Activate with: cortex skills add <name>
-active = ["python"]
-
+active = ["python", "django"]
 [watcher]
 debounce_ms = 300
 # Excludes paths from indexing. Also reads .cortexignore (created on init/start if missing).

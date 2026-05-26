@@ -1,9 +1,11 @@
-"""Create .cortexignore in the project root when missing."""
+"""Create .cortex/cortexignore when missing (per-project ignore list)."""
 
 from pathlib import Path
 
+from core.config_paths import CORTEXIGNORE_IN_CORTEX, legacy_cortexignore_path
+
 CORTEXIGNORE_TEMPLATE = """# Cortex ignore — same idea as .gitignore
-# Edit this file to exclude paths from indexing and the dashboard file tree.
+# Lives in .cortex/cortexignore — edit to exclude paths from indexing.
 #
 # Pattern types:
 #   migrations/       directory (and everything under it)
@@ -11,10 +13,7 @@ CORTEXIGNORE_TEMPLATE = """# Cortex ignore — same idea as .gitignore
 #   *.generated.ts    file glob
 #   re:^_private/     regex on project-relative path
 #
-# Merged with [watcher].ignore in cortex.toml. .cortex/ is always ignored.
-
-# Cortex data (do not remove unless you know what you are doing)
-.cortex/
+# Merged with [watcher].ignore in .cortex/cortex.toml
 
 # Common noise
 node_modules/
@@ -41,12 +40,18 @@ htmlcov/
 
 def ensure_cortexignore(project_root: Path) -> bool:
     """
-    Write .cortexignore if it does not exist.
+    Write .cortex/cortexignore if missing.
+    Migrates from legacy ./.cortexignore when present.
     Returns True when the file was created, False if it already existed.
     """
     root = Path(project_root).resolve()
-    path = root / ".cortexignore"
+    path = root / CORTEXIGNORE_IN_CORTEX
     if path.exists():
         return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    legacy = legacy_cortexignore_path(root)
+    if legacy.is_file():
+        path.write_text(legacy.read_text(encoding="utf-8"), encoding="utf-8")
+        return True
     path.write_text(CORTEXIGNORE_TEMPLATE, encoding="utf-8")
     return True

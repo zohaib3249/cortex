@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import sys
+from .compact import mcp_encode
 from .tool_registry import ToolRegistry
 from .core_tools import register_core_tools
 
@@ -26,6 +27,8 @@ class McpServer:
         self._storage = storage
         self._skill_loader = skill_loader
         self._graph_engine = graph_engine
+        self._repo_path = repo_path
+        self._project_name = project_name
         self._transport = transport
         self._registry = ToolRegistry()
         self._running = False
@@ -41,6 +44,24 @@ class McpServer:
 
         for tool in skill_loader.get_all_tools():
             self._registry.register(tool)
+
+    def _rebuild_tool_registry(self) -> None:
+        self._registry.clear()
+        register_core_tools(
+            self._registry,
+            self._storage,
+            self._graph_engine,
+            self._skill_loader,
+            self._repo_path,
+            self._project_name,
+        )
+        for tool in self._skill_loader.get_all_tools():
+            self._registry.register(tool)
+
+    async def reload_skills(self, active_skills: list[str]) -> None:
+        await self._skill_loader.reload(active_skills)
+        self._rebuild_tool_registry()
+        logger.info("MCP tools reloaded — skills: %s", ", ".join(active_skills) or "(none)")
 
     async def serve_stdio(self) -> None:
         self._running = True
@@ -75,7 +96,7 @@ class McpServer:
             return self._ok(msg_id, {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cortex", "version": "0.1.0"},
+                "serverInfo": {"name": "cortex", "version": __import__("cortex").__version__},
             })
 
         if method == "tools/list":
@@ -93,7 +114,7 @@ class McpServer:
                 if asyncio.iscoroutine(result):
                     result = await result
                 return self._ok(msg_id, {
-                    "content": [{"type": "text", "text": json.dumps(result, default=str, indent=2)}]
+                    "content": [{"type": "text", "text": mcp_encode(result)}]
                 })
             except Exception as e:
                 return self._error(msg_id, -32603, str(e))

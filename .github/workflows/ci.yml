@@ -1,0 +1,44 @@
+# Verify sdist/wheel build and CLI entrypoint on every PR and push.
+
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install build tools
+        run: python -m pip install --upgrade pip build setuptools wheel
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Check dist artifacts
+        run: |
+          ls -la dist/
+          test -f dist/*.whl
+          test -f dist/*.tar.gz
+
+      - name: Install wheel
+        run: pip install dist/*.whl
+
+      - name: Smoke test CLI
+        run: |
+          cortex --help
+          python -c "import cortex; print('cortex', cortex.__version__)"

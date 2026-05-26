@@ -20,6 +20,13 @@ class SkillLoader:
         for name in self._active:
             await self._load_skill(name)
 
+    async def reload(self, active_skills: list[str]) -> None:
+        """Stop current skills and load a new active set (hot reload)."""
+        self.stop()
+        self._active = list(active_skills)
+        self.registry.clear()
+        await self.load_all()
+
     async def _load_skill(self, name: str) -> None:
         skill_dir = _SKILLS_DIR / name
         if not skill_dir.exists():

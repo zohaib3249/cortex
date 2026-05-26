@@ -25,3 +25,6 @@ class SkillRegistry:
 
     def names(self) -> list[str]:
         return list(self._skills.keys())
+
+    def clear(self) -> None:
+        self._skills.clear()

@@ -1,10 +1,13 @@
-import json
 from pathlib import Path
+
+from core.mcp.code_reader import read_code_range
+from core.mcp.compact import compact_dict, compact_file_metadata
 
 from .tool_registry import ToolDefinition, ToolRegistry
 
 
 def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skill_loader=None, repo_path=None, project_name: str = "project") -> None:
+    root = Path(repo_path).resolve() if repo_path else Path(".").resolve()
     registry.register_many([
         ToolDefinition(
             name="find_symbol",
@@ -17,7 +20,7 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 },
                 "required": ["name"],
             },
-            handler=lambda name, file=None: storage.symbols.find_symbol(name, file),
+            handler=lambda name, file=None: _compact_list(storage.symbols.find_symbol(name, file)),
         ),
         ToolDefinition(
             name="find_symbol_usages",
@@ -29,11 +32,14 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 },
                 "required": ["name"],
             },
-            handler=lambda name: storage.symbols.find_usages(name),
+            handler=lambda name: _compact_list(storage.symbols.find_usages(name)),
         ),
         ToolDefinition(
             name="get_file_metadata",
-            description="Return structured metadata for a file: classes, methods, imports.",
+            description=(
+                "File skeleton only (no source): classes, methods, imports, line_start/line_end. "
+                "Use before get_code. Response is compact (no extra whitespace)."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
@@ -41,19 +47,64 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 },
                 "required": ["path"],
             },
-            handler=lambda path: storage.symbols.get_file_metadata(path),
+            handler=lambda path: compact_file_metadata(storage.symbols.get_file_metadata(path)),
+        ),
+        ToolDefinition(
+            name="get_code",
+            description=(
+                "Return source for a line range. Pass symbol= (from get_file_metadata) "
+                "or line_start + line_end. Includes path, line_start, line_end, compact code text."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "symbol": {"type": "string", "description": "Class, method, or function name"},
+                    "line_start": {"type": "integer"},
+                    "line_end": {"type": "integer"},
+                    "include_code": {"type": "boolean", "default": True},
+                    "context_lines": {"type": "integer", "default": 0},
+                },
+                "required": ["path"],
+            },
+            handler=lambda path, symbol=None, line_start=None, line_end=None, include_code=True, context_lines=0: read_code_range(
+                storage,
+                root,
+                path=path,
+                symbol=symbol,
+                line_start=line_start,
+                line_end=line_end,
+                include_code=include_code,
+                context_lines=context_lines,
+            ),
+        ),
+        ToolDefinition(
+            name="get_repo_overview",
+            description=(
+                "Start here on a new task: project stats, folder tree, graph sample, skills. "
+                "No source code — token-minimized."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "budget": {"type": "integer", "default": 5000},
+                },
+            },
+            handler=lambda budget=5000: _repo_overview(
+                storage, graph_engine, skill_loader, root, project_name, budget
+            ),
         ),
         ToolDefinition(
             name="get_architecture_summary",
             description="Return high-level summary of the indexed repository.",
             input_schema={"type": "object", "properties": {}},
-            handler=lambda: storage.stats(),
+            handler=lambda: compact_dict(storage.stats()),
         ),
         ToolDefinition(
             name="list_indexed_files",
-            description="Return all file paths currently indexed by Cortex.",
+            description="Return relative file paths currently indexed (compact list).",
             input_schema={"type": "object", "properties": {}},
-            handler=lambda: storage.symbols.all_file_paths(),
+            handler=lambda: _relative_paths(storage, root),
         ),
         ToolDefinition(
             name="trace_symbol_calls",
@@ -67,7 +118,9 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 },
                 "required": ["name"],
             },
-            handler=lambda name, file=None, depth=3: _trace_calls(storage, graph_engine, name, file, depth),
+            handler=lambda name, file=None, depth=3: compact_dict(
+                _trace_calls(storage, graph_engine, name, file, depth)
+            ),
         ),
         ToolDefinition(
             name="find_dependencies",
@@ -77,7 +130,7 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 "properties": {"path": {"type": "string"}},
                 "required": ["path"],
             },
-            handler=lambda path: _find_dependencies(storage, graph_engine, path),
+            handler=lambda path: compact_dict(_find_dependencies(storage, graph_engine, path)),
         ),
         ToolDefinition(
             name="get_graph_neighbors",
@@ -90,7 +143,7 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 },
                 "required": ["node_id"],
             },
-            handler=lambda node_id, depth=2: _graph_neighbors(graph_engine, node_id, depth),
+            handler=lambda node_id, depth=2: compact_dict(_graph_neighbors(graph_engine, node_id, depth)),
         ),
         ToolDefinition(
             name="search_codebase",
@@ -103,7 +156,7 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 },
                 "required": ["query"],
             },
-            handler=lambda query, limit=25: _search_codebase(storage, query, limit),
+            handler=lambda query, limit=25: _search_codebase(storage, query, limit, root),
         ),
         ToolDefinition(
             name="get_code_issues",
@@ -129,8 +182,8 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
         ToolDefinition(
             name="get_project_context",
             description=(
-                "Return token-optimized overview of the whole indexed project: "
-                "stats, compact symbols, graph sample, and active skill summaries (Django routes, React components, etc.)."
+                "Full project context (custom sections). For new tasks prefer get_repo_overview first. "
+                "Sections: summary, files, graph, skills, symbols_compact."
             ),
             input_schema={
                 "type": "object",
@@ -150,6 +203,33 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
     ])
 
 
+def _compact_list(items: list) -> list:
+    return [compact_dict(x) if isinstance(x, dict) else x for x in (items or [])]
+
+
+def _relative_paths(storage, root: Path) -> list[str]:
+    out = []
+    for p in storage.symbols.all_file_paths():
+        try:
+            out.append(str(Path(p).resolve().relative_to(root)))
+        except ValueError:
+            out.append(p)
+    return sorted(out)[:500]
+
+
+def _repo_overview(storage, graph_engine, skill_loader, root, project_name, budget):
+    data = _project_context(
+        storage,
+        graph_engine,
+        skill_loader,
+        str(root),
+        project_name,
+        budget,
+        "summary,files,graph,skills",
+    )
+    return compact_dict(data)
+
+
 def _get_code_issues(storage, repo_path, path: str | None, limit: int) -> dict:
     from pathlib import Path
     from core.diagnostics import DiagnosticsEngine
@@ -157,8 +237,8 @@ def _get_code_issues(storage, repo_path, path: str | None, limit: int) -> dict:
     root = Path(repo_path) if repo_path else Path(".")
     engine = DiagnosticsEngine(root, storage.symbols if storage else None)
     if path:
-        return engine.get_file_issues(path)
-    return engine.get_project_issues(limit=limit)
+        return compact_dict(engine.get_file_issues(path))
+    return compact_dict(engine.get_project_issues(limit=limit))
 
 
 def _project_context(storage, graph_engine, skill_loader, repo_path, project_name, budget, sections):
@@ -176,7 +256,7 @@ def _project_context(storage, graph_engine, skill_loader, repo_path, project_nam
     )
     sec = [s.strip() for s in sections.split(",") if s.strip()]
     data = builder.build(sections=sec, budget=budget)
-    return TokenOptimizer().optimize_dict(data, budget)
+    return compact_dict(TokenOptimizer().optimize_dict(data, budget))
 
 
 def _resolve_file_path(storage, path: str) -> str:
@@ -237,15 +317,25 @@ def _graph_neighbors(graph_engine, node_id: str, depth: int) -> dict:
     return graph_engine.get_neighbors(node_id, depth=depth).to_dict()
 
 
-def _search_codebase(storage, query: str, limit: int) -> list[dict]:
+def _search_codebase(storage, query: str, limit: int, root: Path) -> list[dict]:
     q = query.lower()
     results = []
     for sym in storage.symbols.find_symbol(query):
-        results.append({"kind": "symbol", **sym})
+        row = {"kind": "symbol", **sym}
+        if row.get("file"):
+            try:
+                row["file"] = str(Path(row["file"]).resolve().relative_to(root))
+            except ValueError:
+                pass
+        results.append(compact_dict(row))
     seen = {r.get("file") for r in results}
     for path in storage.symbols.all_file_paths():
         if q in path.lower() and path not in seen:
-            results.append({"kind": "file", "path": path})
+            try:
+                rel = str(Path(path).resolve().relative_to(root))
+            except ValueError:
+                rel = path
+            results.append({"kind": "file", "path": rel})
         if len(results) >= limit:
             break
     return results[:limit]

@@ -58,6 +58,11 @@ class FileWatcher:
         self._observer: Observer | None = None
         self._stopped = False
 
+    def apply_watcher_config(self, ignore_patterns: list[str]) -> None:
+        self._ignore.set_toml_patterns(ignore_patterns)
+        self._ignore.reload()
+        logger.info("watcher ignore rules reloaded")
+
     async def run(self) -> None:
         self._debouncer.bind(asyncio.get_running_loop())
         handler = _Handler(self._debouncer, self._ignore)

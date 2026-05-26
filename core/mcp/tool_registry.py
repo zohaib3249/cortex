@@ -28,6 +28,9 @@ class ToolRegistry:
     def all(self) -> list[ToolDefinition]:
         return list(self._tools.values())
 
+    def clear(self) -> None:
+        self._tools.clear()
+
     def as_mcp_list(self) -> list[dict]:
         return [
             {"name": t.name, "description": t.description, "inputSchema": t.input_schema}

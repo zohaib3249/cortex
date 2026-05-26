@@ -1,0 +1,32 @@
+# Example only — after `cortex init`, config lives at:
+#   .cortex/cortex.toml
+#
+# Copy is not required; run: cortex init
+
+[project]
+name = "my-project"
+repo_path = "."
+
+[daemon]
+port = 7070
+log_level = "info"
+pid_file = ".cortex/cortex.pid"
+
+[skills]
+active = []
+
+[watcher]
+debounce_ms = 300
+ignore = ["node_modules", ".git", "__pycache__", ".venv", ".cortex", ".cortex/**"]
+
+[storage]
+metadata_db = ".cortex/metadata.db"
+graph_db    = ".cortex/graph/"
+vector_db   = ".cortex/vectors/"
+
+[retrieval]
+default_token_budget = 8000
+semantic_fallback    = true
+
+[mcp]
+transport = "stdio"

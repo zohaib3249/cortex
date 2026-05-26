@@ -1,0 +1,6 @@
+---
+description: Required Cortex workflows — context first, graph neighbors, dedupe symbols, lint after every change
+alwaysApply: true
+---
+
+<!-- cortex:begin agent-rules -->

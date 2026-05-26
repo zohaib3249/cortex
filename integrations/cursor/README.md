@@ -1,29 +1,29 @@
 # Cursor Integration
 
-## Setup
+## Quick setup
 
-1. Install Cortex in your environment: `pip install -e /path/to/cortex`
-2. In your project: `cortex init && cortex start`
-3. Open **Cursor Settings → MCP** and add a server:
-
-```json
-{
-  "mcpServers": {
-    "cortex": {
-      "command": "cortex",
-      "args": ["serve"],
-      "transport": "stdio"
-    }
-  }
-}
+```bash
+pip install cortex
+cd your-project
+cortex init
+cortex start          # in another terminal
+cortex add cursor
 ```
 
-Or copy from [mcp_config.json](./mcp_config.json).
+This writes:
 
-4. Enable the Cortex MCP server for Agent mode in Cursor.
+- `.cursor/mcp.json` — Cortex MCP (`cortex serve`)
+- `.cursor/rules/cortex.mdc` — always-on rules (docstrings, when to use tools)
 
-## Tips
+Reload MCP in **Cursor Settings → MCP**, then use **Agent** mode with Cortex enabled.
 
-- Run `cortex start` in the project you are editing so the index stays live.
-- Use `cortex skills add django` (etc.) then `cortex restart` for framework tools.
-- Dashboard: `cortex dashboard` → http://localhost:7070
+## Manual setup
+
+See [mcp_config.json](./mcp_config.json) if you prefer to paste MCP config yourself.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `cortex agents list` | Show installed agents in this repo |
+| `cortex remove cursor` | Remove generated files |

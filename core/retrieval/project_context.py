@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.mcp.compact import build_file_tree
 from core.retrieval.token_optimizer import TokenOptimizer
 from core.storage.skill_index import SkillIndexStore
 
@@ -78,6 +79,8 @@ class ProjectContextBuilder:
             payload["skills"] = self._skill_summaries()
 
         if "files" in sections:
+            paths = self._storage.symbols.all_file_paths()
+            payload["file_tree"] = build_file_tree(paths, self._repo_path.resolve())
             payload["file_index"] = self._file_index(compact=True)
 
         payload["estimated_tokens"] = _estimate_tokens(payload)

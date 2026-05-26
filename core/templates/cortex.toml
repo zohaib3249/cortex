@@ -1,0 +1,42 @@
+[project]
+# Set by `cortex init` — lives in .cortex/cortex.toml (per-project, not global)
+name = "my-project"
+# Directory to index (relative to project root, not this file's folder)
+repo_path = "."
+
+[daemon]
+port = 7070
+log_level = "info"
+pid_file = ".cortex/cortex.pid"
+
+[skills]
+# Available: python, django, celery, react, nextjs, typescript
+# Activate with: cortex skills add <name>
+active = []
+
+[watcher]
+debounce_ms = 300
+# Also reads .cortex/cortexignore (created on init/start if missing).
+ignore = [
+  "node_modules",
+  ".git",
+  "__pycache__",
+  "*.pyc",
+  ".venv",
+  "dist",
+  "build",
+  ".cortex",
+  ".cortex/**",
+]
+
+[storage]
+metadata_db = ".cortex/metadata.db"
+graph_db    = ".cortex/graph/"
+vector_db   = ".cortex/vectors/"
+
+[retrieval]
+default_token_budget = 8000
+semantic_fallback    = true
+
+[mcp]
+transport = "stdio"

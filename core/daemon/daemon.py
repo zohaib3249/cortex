@@ -37,7 +37,7 @@ class CortexDaemon:
 
         if ensure_cortexignore(self.config.project_root):
             logger.info(
-                "created .cortexignore in project root — edit it to exclude paths from indexing"
+                "created .cortex/cortexignore — edit it to exclude paths from indexing"
             )
 
         logger.info(f"cortexd starting — repo: {self.config.repo_path}")
@@ -55,6 +55,10 @@ class CortexDaemon:
 
             logger.info(
                 f"cortexd ready — dashboard: http://localhost:{self.config.daemon.port}"
+            )
+            asyncio.create_task(
+                self._config_watch_loop(),
+                name="cortex-config-watch",
             )
             await self.shutdown.run()
         finally:
@@ -119,6 +123,29 @@ class CortexDaemon:
         self.shutdown.register("http", self._http_server)
         await self.supervisor.start_all()
         logger.info(f"http server starting on port {self.config.daemon.port}")
+
+    async def _reload_runtime_config(self) -> None:
+        import tomllib
+        from core.config_paths import resolve_config
+
+        config_path, _ = resolve_config(cwd=self.config.project_root)
+        with open(config_path, "rb") as f:
+            raw = tomllib.load(f)
+        active = list(raw.get("skills", {}).get("active", []))
+        self.config.skills = active
+        await self._skill_loader.reload(active)
+        if self._mcp_server:
+            await self._mcp_server.reload_skills(active)
+        if self._watcher:
+            self._watcher.apply_watcher_config(
+                raw.get("watcher", {}).get("ignore", self.config.watcher.ignore)
+            )
+        logger.info("config hot-reload — skills: %s", ", ".join(active) or "(none)")
+
+    async def _config_watch_loop(self) -> None:
+        from core.config_reload import watch_project_config
+
+        await watch_project_config(self.config.project_root, self._reload_runtime_config)
 
     async def _init_mcp(self) -> None:
         from core.mcp.mcp_server import McpServer

@@ -1,11 +1,13 @@
 [build-system]
 requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.backends.legacy:build"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "cortex"
-version = "0.1.0"
+version = "0.0.1"
 description = "Semantic infrastructure for AI coding agents"
+readme = "README.md"
+license = { text = "Cortex Personal Use License — see LICENSE (personal use only, no commercial use)" }
 requires-python = ">=3.11"
 dependencies = [
     "watchdog>=4.0",
@@ -31,3 +33,9 @@ cortex = "cortex.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["cortex*", "core*", "skills*"]
+
+[tool.setuptools.package-data]
+core = [
+    "integrations/templates/*",
+    "storage/schema/*.sql",
+]

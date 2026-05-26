@@ -4,7 +4,7 @@ Ignore rules for watcher and reindex.
 Sources (merged, in order):
   1. Built-in defaults (includes .cortex)
   2. cortex.toml [watcher] ignore = [...]
-  3. .cortexignore in project root
+  3. .cortex/cortexignore (preferred), then legacy ./.cortexignore
 
 Pattern forms:
   - Glob: node_modules, *.pyc, **/migrations/**
@@ -53,7 +53,13 @@ DEFAULT_IGNORE = [
     "htmlcov",
     "coverage",
     ".coverage",
-    
+    ".claude",
+    ".claude/**",
+    ".cursor",
+    ".cursor/**",
+    ".cursorignore",
+    ".cursorignore/**",
+    ".cursorignore",
 ]
 
 WATCHED_EXTENSIONS = {".py", ".js", ".ts", ".tsx", ".jsx"}
@@ -75,15 +81,21 @@ class IgnoreRules:
         self._patterns = self._compile(combined)
 
     def _load_cortexignore(self) -> list[str]:
-        ignore_file = self._repo_path / ".cortexignore"
-        if not ignore_file.exists():
-            return []
-        lines = []
-        for line in ignore_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
+        from core.config_paths import cortexignore_path, legacy_cortexignore_path
+
+        lines: list[str] = []
+        for ignore_file in (
+            cortexignore_path(self._repo_path),
+            legacy_cortexignore_path(self._repo_path),
+        ):
+            if not ignore_file.is_file():
                 continue
-            lines.append(line)
+            for line in ignore_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line not in lines:
+                    lines.append(line)
         return lines
 
     def _compile(self, raw_patterns: list[str]) -> list[_Pattern]:

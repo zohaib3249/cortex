@@ -57,15 +57,9 @@ def _resolve_project_path(project_root: Path, value: str) -> Path:
 
 
 def load_config(config_path: Path | None = None) -> CortexConfig:
-    if config_path is None:
-        config_path = Path.cwd() / "cortex.toml"
-    config_path = config_path.resolve()
-    project_root = config_path.parent
+    from core.config_paths import resolve_config
 
-    if not config_path.exists():
-        raise FileNotFoundError(
-            f"cortex.toml not found at {config_path}. Run 'cortex init' first."
-        )
+    config_path, project_root = resolve_config(config_path)
 
     with open(config_path, "rb") as f:
         raw = tomllib.load(f)

@@ -23,6 +23,8 @@ class GraphUpdater:
             self._symbol.update(new_meta)
             self._dependency.update(new_meta)
             self._execution.update(new_meta)
+            store = self._symbol._store
+            store.maybe_persist_snapshot()
             logger.debug(f"graph updated: {new_meta.path.name}")
         except Exception as e:
             logger.error(f"graph update error for {new_meta.path}: {e}", exc_info=True)

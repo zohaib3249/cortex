@@ -1,0 +1,135 @@
+# Bump version, tag, and publish cortex to PyPI.
+#
+# - Push / merge to main or master → patch bump (after v0.0.1 is already tagged)
+# - workflow_dispatch → choose patch, minor, or major
+# - First push with no tag vX.Y.Z yet → publish current pyproject version (0.0.1) without bump
+#
+# Skips when the triggering commit message starts with chore(release):
+#
+# PyPI: Trusted Publishing (recommended) or PYPI_API_TOKEN — docs/pypi-release.md
+
+name: Release
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      version_bump:
+        description: Semver bump (push to main/master always uses patch)
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'push' &&
+        (github.ref_name == 'main' || github.ref_name == 'master') &&
+        !startsWith(github.event.head_commit.message, 'chore(release):')
+      )
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read current version
+        id: current
+        run: |
+          CUR=$(python -c "import re; t=open('pyproject.toml').read(); m=re.search(r'^version = \"([^\"]+)\"', t, re.M); print(m.group(1))")
+          echo "version=$CUR" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve bump type
+        id: bump_type
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "part=${{ inputs.version_bump }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "part=patch" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Decide whether to bump
+        id: should_bump
+        run: |
+          CUR="${{ steps.current.outputs.version }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git rev-parse "v${CUR}" >/dev/null 2>&1; then
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+            echo "Tag v${CUR} exists — will patch bump"
+          else
+            echo "yes=0" >> "$GITHUB_OUTPUT"
+            echo "No tag v${CUR} yet — first publish at ${CUR} without bump"
+          fi
+
+      - name: Compute release version
+        id: version
+        run: |
+          CUR="${{ steps.current.outputs.version }}"
+          PART="${{ steps.bump_type.outputs.part }}"
+          if [ "${{ steps.should_bump.outputs.yes }}" = "1" ]; then
+            NEW=$(python .github/scripts/bump_version.py "$PART")
+            echo "commit_bump=1" >> "$GITHUB_OUTPUT"
+          else
+            NEW="$CUR"
+            echo "commit_bump=0" >> "$GITHUB_OUTPUT"
+          fi
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+          echo "Publishing v$NEW"
+
+      - name: Commit version bump
+        if: steps.version.outputs.commit_bump == '1'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml
+          git commit -m "chore(release): v${{ steps.version.outputs.new }}"
+
+      - name: Create and push tag
+        run: |
+          git tag "v${{ steps.version.outputs.new }}"
+          git push origin HEAD:${{ github.ref_name }}
+          git push origin "v${{ steps.version.outputs.new }}"
+
+      - name: Install build tools
+        run: python -m pip install --upgrade pip build setuptools wheel
+
+      - name: Build package
+        run: python -m build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          print-hash: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.new }}
+          name: v${{ steps.version.outputs.new }}
+          generate_release_notes: true
+          files: dist/*

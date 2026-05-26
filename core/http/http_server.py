@@ -106,7 +106,11 @@ class HttpServer:
                 "uptime_s": round(time.time() - self._start_time, 1),
                 "project_name": self._project_name,
                 "repo_path": str(self._repo_path),
-                "skills": self._skill_loader.get_skill_status(),
+                "skills": (
+                    self._skill_loader.get_skill_status()
+                    if self._skill_loader
+                    else []
+                ),
                 **stats,
                 "graph_nodes": graph_stats.get("nodes", 0),
                 "graph_edges": graph_stats.get("edges", 0),
