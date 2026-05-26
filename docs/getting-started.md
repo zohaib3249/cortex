@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-pip install -e /path/to/cortex   # or: pip install cortex  when published
+pip install -e /path/to/cortex   # or: pip install agentcortex  when published
 ```
 
 ## In your project

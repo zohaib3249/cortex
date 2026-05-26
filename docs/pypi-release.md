@@ -28,7 +28,14 @@ After a successful run:
 
 ### Package name
 
-The PyPI distribution name in `pyproject.toml` is **`cortex-ai`** (`pip install cortex-ai`). The CLI command remains **`cortex`** via `[project.scripts]`. The name `cortex` on PyPI is taken by another project.
+| What | Name |
+|------|------|
+| **PyPI distribution** (`pip install …`) | **`agentcortex`** |
+| **CLI command** | **`cortex`** |
+| **Python imports** | **`cortex`**, **`core`**, **`skills`** (unchanged) |
+| **GitHub repo** | **`zohaib3249/cortex`** |
+
+Only `[project].name` in `pyproject.toml` is `agentcortex`. The installed package still exposes the `cortex` module and `cortex` CLI via `[project.scripts]`.
 
 ## 2. Trusted Publishing (recommended)
 
@@ -38,7 +45,7 @@ No long-lived API token in GitHub if you use OIDC.
 
 1. Open your project (or **Publishing** → **Add a new pending publisher** before the first upload).  
 2. **Add a new pending publisher** (or **Manage publishers** on an existing project):  
-   - **PyPI Project Name:** `cortex-ai` (must match `pyproject.toml`)  
+   - **PyPI Project Name:** `agentcortex` (must match `pyproject.toml`)  
    - **Owner:** your GitHub user or org  
    - **Repository name:** `cortex` (this repo)  
    - **Workflow name:** `release.yml`  
@@ -72,7 +79,7 @@ environment: pypi
 
 If you do not use Trusted Publishing:
 
-1. PyPI → **Account settings** → **API tokens** → **Add API token** (scope: entire account or project `cortex-ai`).  
+1. PyPI → **Account settings** → **API tokens** → **Add API token** (scope: entire account or project `agentcortex`).  
 2. GitHub repo → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**  
    - Name: `PYPI_API_TOKEN`  
    - Value: `pypi-…`  
@@ -108,7 +115,7 @@ git tag vX.Y.Z && git push && git push origin vX.Y.Z
 Add a second job or workflow that publishes to TestPyPI with a separate trusted publisher or `TEST_PYPI_API_TOKEN`, and install with:
 
 ```bash
-pip install -i https://test.pypi.org/simple/ cortex
+pip install -i https://test.pypi.org/simple/ agentcortex
 ```
 
 ## Troubleshooting
@@ -122,14 +129,15 @@ pip install -i https://test.pypi.org/simple/ cortex
 |---------|--------|-----|
 | `tag 'vX.Y.Z' already exists` | Re-run after tag was created | Workflow now skips existing tags; delete stale tag on GitHub if needed |
 | `non-fast-forward` push | Remote has newer commits (e.g. prior `chore(release):` push) | Workflow now `git pull --rebase` before push |
-| `invalid-publisher` | PyPI trusted publisher name/repo/workflow mismatch | Use **cortex-ai**, repo `zohaib3249/cortex-ai`, workflow `release.yml`, branch `master` |
+| `invalid-publisher` | PyPI trusted publisher name/repo/workflow mismatch | Use **agentcortex**, repo `zohaib3249/cortex`, workflow `release.yml`, branch `master` |
+| Project name taken / too similar | Another PyPI project owns the name | Request transfer from the owner, or use a distinct name in `pyproject.toml` |
 
 ### Reset release tags (start over)
 
 ```bash
 # Delete all release tags on GitHub (replace repo if needed)
-gh api -X DELETE repos/zohaib3249/cortex-ai/git/refs/tags/v0.0.1
-gh api -X DELETE repos/zohaib3249/cortex-ai/git/refs/tags/v0.0.2
+gh api -X DELETE repos/zohaib3249/cortex/git/refs/tags/v0.0.1
+gh api -X DELETE repos/zohaib3249/cortex/git/refs/tags/v0.0.2
 
 # Set pyproject.toml version = "0.0.1", push, then run Release workflow
 ```

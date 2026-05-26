@@ -1,4 +1,4 @@
-# Bump version, tag, and publish cortex-ai to PyPI.
+# Bump version, tag, and publish agentcortex to PyPI.
 #
 # - Push / merge to main or master → patch bump (after vX.Y.Z tag already exists)
 # - workflow_dispatch → choose patch, minor, or major
@@ -6,7 +6,7 @@
 #
 # Skips when commit message starts with chore(release):
 #
-# PyPI: Trusted Publishing — docs/pypi-release.md (project name: cortex-ai)
+# PyPI: Trusted Publishing — docs/pypi-release.md (project name: agentcortex)
 
 name: Release
 

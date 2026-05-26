@@ -3,7 +3,7 @@
 ## Quick setup
 
 ```bash
-pip install cortex
+pip install agentcortex
 cd your-project
 cortex init
 cortex start          # in another terminal
