@@ -116,6 +116,22 @@ pip install -i https://test.pypi.org/simple/ cortex
 | Issue | Fix |
 |-------|-----|
 | `File already exists` | Version was not bumped; bump and re-run |
-| Trusted publishing failed | Workflow name must be exactly `release.yml`; project name must match PyPI |
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|--------|-----|
+| `tag 'vX.Y.Z' already exists` | Re-run after tag was created | Workflow now skips existing tags; delete stale tag on GitHub if needed |
+| `non-fast-forward` push | Remote has newer commits (e.g. prior `chore(release):` push) | Workflow now `git pull --rebase` before push |
+| `invalid-publisher` | PyPI trusted publisher name/repo/workflow mismatch | Use **cortex-ai**, repo `zohaib3249/cortex-ai`, workflow `release.yml`, branch `master` |
+
+### Reset release tags (start over)
+
+```bash
+# Delete all release tags on GitHub (replace repo if needed)
+gh api -X DELETE repos/zohaib3249/cortex-ai/git/refs/tags/v0.0.1
+gh api -X DELETE repos/zohaib3249/cortex-ai/git/refs/tags/v0.0.2
+
+# Set pyproject.toml version = "0.0.1", push, then run Release workflow
+```
 | Loop of release commits | Ensure `chore(release):` commits are excluded (already in workflow) |
 | Permission denied on push | **Settings → Actions → General** → allow GITHUB_TOKEN write access |
