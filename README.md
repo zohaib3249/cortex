@@ -121,7 +121,7 @@ Each skill can ship prompt markdown under `skills/<name>/prompts/`, copied to ag
 cortex/           CLI entrypoint
 core/             Daemon, parser, graph, MCP, HTTP, integrations
 skills/           Framework skill modules
-dashboard/        Web UI (served by cortex)
+core/dashboard/   Web UI (served by cortex; bundled in the PyPI wheel)
 docs/             Documentation
 integrations/     Notes per editor (Cursor, Claude, …)
 ```
@@ -149,7 +149,7 @@ Contributions are welcome under the [Cortex Personal Use License](LICENSE).
 
 - New or improved **skills** (`skills/<name>/`)
 - **Diagnostics** providers (ruff, pyright, tsc, …)
-- **Dashboard** UX (see `dashboard/index.html`)
+- **Dashboard** UX (see `core/dashboard/index.html`)
 - Docs and examples in `docs/`
 
 ### Questions or commercial licensing

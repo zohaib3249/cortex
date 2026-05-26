@@ -13,7 +13,16 @@ from .event_bus import get_bus, Event
 
 logger = logging.getLogger(__name__)
 
-_DASHBOARD_DIR = Path(__file__).parent.parent.parent / "dashboard"
+
+def _dashboard_dir() -> Path:
+    """Dashboard HTML shipped under core/dashboard/ in the wheel; legacy repo-root path for editable installs."""
+    packaged = Path(__file__).resolve().parent.parent / "dashboard"
+    if (packaged / "index.html").is_file():
+        return packaged
+    legacy = Path(__file__).resolve().parent.parent.parent / "dashboard"
+    if (legacy / "index.html").is_file():
+        return legacy
+    return packaged
 
 
 def _edge_description(edge_type: str) -> str:
@@ -92,7 +101,7 @@ class HttpServer:
 
         @app.get("/")
         async def dashboard():
-            index = _DASHBOARD_DIR / "index.html"
+            index = _dashboard_dir() / "index.html"
             if index.exists():
                 return HTMLResponse(index.read_text())
             return HTMLResponse("<h1>Cortex</h1><p>Dashboard not found.</p>")
