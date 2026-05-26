@@ -6,6 +6,45 @@ Semantic infrastructure for AI coding agents — symbol index, call graph, frame
 
 ---
 
+## Install (users)
+
+If you only want to use Cortex in your projects, install from PyPI:
+
+```bash
+pip install agentcortex
+```
+
+Then run **`cortex`** in any repo (`cortex init`, `cortex add cursor`, …).  
+PyPI package page: **https://pypi.org/project/agentcortex/**
+
+---
+
+## Develop from source (this repo)
+
+```bash
+git clone https://github.com/zohaib3249/cortex.git
+cd cortex
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e .
+
+cd /path/to/your-project
+cortex init
+cortex add cursor            # or: cortex add claude
+```
+
+When your editor **connects Cortex MCP**, it runs `cortex serve`, which starts MCP tools and the **dashboard** automatically.
+
+Optional background indexer (watches files on save):
+
+```bash
+cortex start
+```
+
+More detail: [docs/getting-started.md](docs/getting-started.md)
+
+---
+
 ## What it does
 
 - **Indexes your repo** — Python, JavaScript, and TypeScript via tree-sitter; symbols, imports, and call relationships stored locally.
@@ -22,34 +61,6 @@ All project data stays under **`.cortex/`** in each repo (config, database, grap
 
 - Python **3.11+**
 - macOS / Linux / Windows (WSL recommended on Windows)
-
----
-
-## Quick start
-
-```bash
-git clone <this-repo>
-cd cortex
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -e .
-
-cd /path/to/your-project
-cortex init                  # interactive: name, port, skills, repo path
-cortex add cursor            # or: cortex add claude
-```
-
-When your editor **connects Cortex MCP**, it runs `cortex serve`, which starts MCP tools and the **dashboard** automatically.
-
-Optional background indexer (watches files on save):
-
-```bash
-cortex start
-```
-
-More detail: [docs/getting-started.md](docs/getting-started.md)
-
-**PyPI:** Releases are automated on merge to `main` / `master` (patch bump). Manual major/minor via GitHub Actions → **Release**. Setup: [docs/pypi-release.md](docs/pypi-release.md).
 
 ---
 
@@ -72,15 +83,6 @@ More detail: [docs/getting-started.md](docs/getting-started.md)
 | `cortex dashboard` | Open the web UI in a browser |
 | `cortex reindex` | Re-scan the repository |
 | `cortex status` | Daemon health and stats |
-
-### Releases (maintainers)
-
-| Event | Version bump |
-|-------|----------------|
-| Merge to `main` or `master` | patch (`0.0.1` → `0.0.2`) |
-| Actions → **Release** → Run workflow | patch / minor / major (your choice) |
-
-See [docs/pypi-release.md](docs/pypi-release.md) for PyPI Trusted Publishing and secrets.
 
 ---
 
@@ -124,7 +126,20 @@ skills/           Framework skill modules
 core/dashboard/   Web UI (served by cortex; bundled in the PyPI wheel)
 docs/             Documentation
 integrations/     Notes per editor (Cursor, Claude, …)
+README.pypi.md    PyPI package page (not shown on GitHub)
 ```
+
+---
+
+## Releases (maintainers)
+
+| Event | Version bump |
+|-------|----------------|
+| Merge to `main` or `master` | patch (`0.0.1` → `0.0.2`) |
+| Actions → **Release** → Run workflow | patch / minor / major (your choice) |
+
+PyPI distribution name: **`agentcortex`**. CLI and Python imports remain **`cortex`**.  
+Setup: [docs/pypi-release.md](docs/pypi-release.md)
 
 ---
 

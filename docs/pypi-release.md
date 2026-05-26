@@ -37,6 +37,15 @@ After a successful run:
 
 Only `[project].name` in `pyproject.toml` is `agentcortex`. The installed package still exposes the `cortex` module and `cortex` CLI via `[project.scripts]`.
 
+### Readme files
+
+| File | Shown on |
+|------|----------|
+| `README.md` | **GitHub** — clone, develop, contribute |
+| `README.pypi.md` | **PyPI** — `pip install agentcortex`, end-user quick start |
+
+`pyproject.toml` sets `readme = "README.pypi.md"` so the PyPI project page does not duplicate the GitHub developer readme.
+
 ## 2. Trusted Publishing (recommended)
 
 No long-lived API token in GitHub if you use OIDC.
