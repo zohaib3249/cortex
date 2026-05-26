@@ -98,7 +98,7 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
             name="get_architecture_summary",
             description="Return high-level summary of the indexed repository.",
             input_schema={"type": "object", "properties": {}},
-            handler=lambda: compact_dict(storage.stats()),
+            handler=lambda: compact_dict(_architecture_summary(storage, graph_engine, skill_loader, root)),
         ),
         ToolDefinition(
             name="list_indexed_files",
@@ -203,6 +203,39 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
     ])
 
 
+def _architecture_summary(storage, graph_engine, skill_loader, root: Path) -> dict:
+    stats = storage.stats()
+    graph_stats = graph_engine.stats() if graph_engine else {"nodes": 0, "edges": 0}
+
+    # Top directories by file count
+    dir_counts: dict[str, int] = {}
+    for p in storage.symbols.all_file_paths():
+        try:
+            rel = Path(p).resolve().relative_to(root)
+            top = str(rel.parts[0]) if rel.parts else "."
+        except ValueError:
+            top = Path(p).parent.name or "."
+        dir_counts[top] = dir_counts.get(top, 0) + 1
+    top_dirs = sorted(dir_counts.items(), key=lambda x: -x[1])[:10]
+
+    # Skill summary
+    skills_status = []
+    if skill_loader:
+        try:
+            skills_status = skill_loader.get_skill_status()
+        except Exception:
+            pass
+
+    return {
+        "files": stats.get("files", 0),
+        "symbols": stats.get("symbols", 0),
+        "graph_nodes": graph_stats.get("nodes", 0),
+        "graph_edges": graph_stats.get("edges", 0),
+        "top_directories": [{"dir": d, "files": c} for d, c in top_dirs],
+        "skills": skills_status,
+    }
+
+
 def _compact_list(items: list) -> list:
     return [compact_dict(x) if isinstance(x, dict) else x for x in (items or [])]
 
@@ -237,8 +270,14 @@ def _get_code_issues(storage, repo_path, path: str | None, limit: int) -> dict:
     root = Path(repo_path) if repo_path else Path(".")
     engine = DiagnosticsEngine(root, storage.symbols if storage else None)
     if path:
-        return compact_dict(engine.get_file_issues(path))
-    return compact_dict(engine.get_project_issues(limit=limit))
+        result = engine.get_file_issues(path)
+        # Cap issues per file to avoid response bloat
+        if len(result.get("issues", [])) > limit:
+            result["issues"] = result["issues"][:limit]
+            result["truncated"] = True
+        return compact_dict(result)
+    cap = min(limit, 100)  # Hard cap for project-wide scans via MCP
+    return compact_dict(engine.get_project_issues(limit=cap))
 
 
 def _project_context(storage, graph_engine, skill_loader, repo_path, project_name, budget, sections):
@@ -293,7 +332,7 @@ def _find_dependencies(storage, graph_engine, path: str) -> dict:
     meta = storage.symbols.get_file_metadata(resolved)
     if meta:
         out["imports"] = [
-            i.get("source_module") or i.get("name")
+            (i.get("source_module") or i.get("name")) if isinstance(i, dict) else i
             for i in meta.get("imports", [])
         ]
     if graph_engine:
@@ -314,7 +353,42 @@ def _find_dependencies(storage, graph_engine, path: str) -> dict:
 def _graph_neighbors(graph_engine, node_id: str, depth: int) -> dict:
     if graph_engine is None:
         return {"error": "graph engine not available"}
-    return graph_engine.get_neighbors(node_id, depth=depth).to_dict()
+    result = graph_engine.get_neighbors(node_id, depth=depth)
+    data = result.to_dict()
+    # If file: node has no edges, bridge to exec: nodes for the same file path
+    if node_id.startswith("file:") and not data.get("edges"):
+        file_path = node_id[5:]
+        exec_results = _exec_neighbors_for_file(graph_engine, file_path, depth)
+        if exec_results.get("edges"):
+            return exec_results
+    return data
+
+
+def _exec_neighbors_for_file(graph_engine, file_path: str, depth: int) -> dict:
+    """Return execution graph neighbors for all exec: nodes belonging to a file."""
+    storage = graph_engine._storage
+    prefix = f"exec:{file_path}:"
+    exec_nodes = [n for n in storage.all_nodes() if n.id.startswith(prefix)]
+    if not exec_nodes:
+        return {"root": f"file:{file_path}", "nodes": [], "edges": []}
+    all_nodes: dict[str, dict] = {}
+    all_edges: list[dict] = []
+    seen_edges: set[tuple] = set()
+    for exec_node in exec_nodes[:20]:
+        sub = graph_engine.get_neighbors(exec_node.id, depth=depth)
+        sub_data = sub.to_dict()
+        for n in sub_data.get("nodes", []):
+            all_nodes[n["id"]] = n
+        for e in sub_data.get("edges", []):
+            key = (e["from"], e["to"], e.get("type", ""))
+            if key not in seen_edges:
+                seen_edges.add(key)
+                all_edges.append(e)
+    return {
+        "root": f"file:{file_path}",
+        "nodes": list(all_nodes.values()),
+        "edges": all_edges,
+    }
 
 
 def _search_codebase(storage, query: str, limit: int, root: Path) -> list[dict]:

@@ -159,19 +159,67 @@ class SymbolRepository:
         return results
 
     def find_usages(self, name: str) -> list[dict]:
-        rows = self._db.execute(
+        results = []
+        seen: set[tuple] = set()
+
+        for r in self._db.execute(
             "SELECT * FROM refs WHERE to_symbol=?", (name,)
-        ).fetchall()
-        return [
-            {"from_file": r["from_file"], "from_symbol": r["from_symbol"],
-             "to_symbol": r["to_symbol"], "line": r["line"]}
-            for r in rows
-        ]
+        ).fetchall():
+            key = (r["from_file"], r["from_symbol"], r["line"])
+            if key not in seen:
+                seen.add(key)
+                results.append({
+                    "from_file": r["from_file"],
+                    "from_symbol": r["from_symbol"],
+                    "to_symbol": r["to_symbol"],
+                    "line": r["line"],
+                    "kind": "call",
+                })
+
+        for r in self._db.execute(
+            "SELECT f.path, i.name, i.source_module, i.line"
+            " FROM imports i JOIN files f ON f.id = i.file_id"
+            " WHERE i.name=?",
+            (name,),
+        ).fetchall():
+            key = (r["path"], "import", r["line"])
+            if key not in seen:
+                seen.add(key)
+                results.append({
+                    "from_file": r["path"],
+                    "from_symbol": "import",
+                    "to_symbol": name,
+                    "line": r["line"],
+                    "source_module": r["source_module"],
+                    "kind": "import",
+                })
+
+        return results
 
     def get_file_metadata(self, path: str) -> dict | None:
         row = self._db.execute(
             "SELECT * FROM files WHERE path=?", (path,)
         ).fetchone()
+        if not row:
+            # Try resolving as absolute path
+            try:
+                abs_path = str(Path(path).resolve())
+                if abs_path != path:
+                    row = self._db.execute(
+                        "SELECT * FROM files WHERE path=?", (abs_path,)
+                    ).fetchone()
+            except Exception:
+                pass
+        if not row:
+            # Suffix match against all stored paths
+            norm = path.replace("\\", "/")
+            for stored in self.all_file_paths():
+                if stored.replace("\\", "/").endswith(norm):
+                    row = self._db.execute(
+                        "SELECT * FROM files WHERE path=?", (stored,)
+                    ).fetchone()
+                    if row:
+                        break
         if not row:
             return None
 

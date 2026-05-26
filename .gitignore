@@ -232,3 +232,15 @@ __marimo__/
 
 .DS_Store
 .cursor/
+.mcp.json
+.claude/
+.continue/
+.vscode/
+.abstra/
+.streamlit/
+.pixi/
+.pdm-python/
+.pdm-build/
+.pdm-lock.toml
+.pdm-lock.toml.lock
+.pdm-lock.toml.lock.lock

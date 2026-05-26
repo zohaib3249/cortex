@@ -163,11 +163,33 @@ class ReactSkill(Skill):
     def find_api_calls(self, name: str) -> list:
         c = self._components.get(name)
         if c:
-            return c.get("api_calls", [])
+            calls = c.get("api_calls", [])
+            if calls:
+                return calls
         h = self._hooks.get(name)
         if h:
-            return h.get("api_calls", [])
-        return []
+            calls = h.get("api_calls", [])
+            if calls:
+                return calls
+        # Fallback: scan all indexed file data for api_calls matching the component/hook
+        all_calls = []
+        seen: set[str] = set()
+        for fd in self._by_file.values():
+            for comp in fd.get("components", []):
+                if comp.get("name") == name:
+                    for call in comp.get("api_calls", []):
+                        key = f"{call.get('url')}:{call.get('line')}"
+                        if key not in seen:
+                            seen.add(key)
+                            all_calls.append(call)
+            for hook in fd.get("hooks", []):
+                if hook.get("name") == name:
+                    for call in hook.get("api_calls", []):
+                        key = f"{call.get('url')}:{call.get('line')}"
+                        if key not in seen:
+                            seen.add(key)
+                            all_calls.append(call)
+        return all_calls
 
     def list_components(self) -> list[dict]:
         return [
