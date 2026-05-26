@@ -28,7 +28,7 @@ After a successful run:
 
 ### Package name
 
-The project name in `pyproject.toml` is **`cortex`**. If that name is already taken on PyPI, you must pick another name (e.g. `cortex-agent`) and update `[project].name` before the first publish.
+The PyPI distribution name in `pyproject.toml` is **`cortex-ai`** (`pip install cortex-ai`). The CLI command remains **`cortex`** via `[project.scripts]`. The name `cortex` on PyPI is taken by another project.
 
 ## 2. Trusted Publishing (recommended)
 
@@ -38,7 +38,7 @@ No long-lived API token in GitHub if you use OIDC.
 
 1. Open your project (or **Publishing** → **Add a new pending publisher** before the first upload).  
 2. **Add a new pending publisher** (or **Manage publishers** on an existing project):  
-   - **PyPI Project Name:** `cortex` (must match `pyproject.toml`)  
+   - **PyPI Project Name:** `cortex-ai` (must match `pyproject.toml`)  
    - **Owner:** your GitHub user or org  
    - **Repository name:** `cortex` (this repo)  
    - **Workflow name:** `release.yml`  
@@ -72,7 +72,7 @@ environment: pypi
 
 If you do not use Trusted Publishing:
 
-1. PyPI → **Account settings** → **API tokens** → **Add API token** (scope: entire account or project `cortex`).  
+1. PyPI → **Account settings** → **API tokens** → **Add API token** (scope: entire account or project `cortex-ai`).  
 2. GitHub repo → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**  
    - Name: `PYPI_API_TOKEN`  
    - Value: `pypi-…`  
