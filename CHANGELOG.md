@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.0.6] — 2026-05-27
+
 ### Added
 
 - **Server Logs panel in the dashboard** — `cortex start` and `cortex serve` now stream their Python logger output to the web UI over the existing WebSocket. A new `BusLogHandler` is attached to the root logger and publishes `LOG` events on the event bus; the dashboard left column gets a dedicated panel with level filter (debug/info/warn/error), pause/resume auto-scroll, and clear. A 500-entry ring buffer on the bus + new `/api/logs` endpoint backfills history when the dashboard reconnects.
@@ -68,7 +72,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.6...HEAD
+[0.0.6]: https://github.com/zohaib3249/cortex/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/zohaib3249/cortex/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/zohaib3249/cortex/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/zohaib3249/cortex/compare/v0.0.2...v0.0.3
