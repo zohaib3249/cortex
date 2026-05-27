@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.0.7] — 2026-05-27
+
 ### Added
 
 - **Dashboard "Feed" tab** — full-screen, searchable view of every non-LOG event published on the bus (`FILE_CHANGED`, `SYMBOLS_UPDATED`, `GRAPH_UPDATED`, `REINDEX_DONE`, …). Toolbar filters: event-type dropdown (auto-populated as events arrive), free-text or `/regex/` search, pause/resume, clear. 2000-event client-side buffer. The compact sidebar Live Feed panel is removed in favor of this tab, so the left column is just the file tree.
@@ -82,7 +86,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.6...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.7...HEAD
+[0.0.7]: https://github.com/zohaib3249/cortex/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/zohaib3249/cortex/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/zohaib3249/cortex/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/zohaib3249/cortex/compare/v0.0.3...v0.0.4

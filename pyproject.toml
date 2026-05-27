@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentcortex"
-version = "0.0.6"
+version = "0.0.7"
 description = "Semantic infrastructure for AI coding agents"
 readme = "README.pypi.md"
 license = { text = "Cortex Personal Use License — see LICENSE (personal use only, no commercial use)" }
