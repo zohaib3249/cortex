@@ -11,13 +11,47 @@ from rich.table import Table
 
 console = Console()
 
-def _setup_logging(level: str) -> None:
-    logging.basicConfig(
-        format="%(asctime)s %(levelname)-8s %(name)s — %(message)s",
+def _setup_logging(level: str, *, bus_level: str | None = None) -> None:
+    """Configure root logging.
+
+    - `level` controls the stderr handler (and the root logger filter).
+    - `bus_level`, if given, installs a BusLogHandler at that threshold so the
+      web dashboard streams logs over WebSocket. Defaults to `level` when None.
+      In `cortex serve` we set stderr to WARNING (MCP runs over stdio and must
+      stay clean) while passing bus_level="INFO" so the dashboard sees the full
+      stream.
+    """
+    fmt = logging.Formatter(
+        fmt="%(asctime)s %(levelname)-8s %(name)s — %(message)s",
         datefmt="%H:%M:%S",
-        level=getattr(logging, level.upper(), logging.INFO),
-        stream=sys.stderr,
     )
+    stderr_level = getattr(logging, level.upper(), logging.INFO)
+    resolved_bus_level = getattr(
+        logging, (bus_level or level).upper(), logging.INFO
+    )
+
+    root = logging.getLogger()
+    # Root must allow the lowest of the two levels through; handlers re-filter.
+    root.setLevel(min(stderr_level, resolved_bus_level))
+
+    # Remove any previously-attached cortex handlers (idempotent re-config).
+    for h in list(root.handlers):
+        if getattr(h, "_cortex_handler", False):
+            root.removeHandler(h)
+
+    stderr = logging.StreamHandler(stream=sys.stderr)
+    stderr.setLevel(stderr_level)
+    stderr.setFormatter(fmt)
+    stderr._cortex_handler = True  # type: ignore[attr-defined]
+    root.addHandler(stderr)
+
+    # Lazy import — event_bus pulls in asyncio bits we don't want at module load.
+    from core.http.event_bus import BusLogHandler
+
+    bus = BusLogHandler(level=resolved_bus_level)
+    bus.setFormatter(fmt)
+    bus._cortex_handler = True  # type: ignore[attr-defined]
+    root.addHandler(bus)
 
 
 def _load_config(config_path: str | None = None):
@@ -131,11 +165,34 @@ def status(config):
     """Show Cortex daemon status and statistics."""
     import httpx
     cfg = _load_config(config)
-    try:
-        r = httpx.get(f"http://localhost:{cfg.daemon.port}/api/status", timeout=3)
-        data = r.json()
+
+    # The daemon may have fallen back to a free port if the configured one was
+    # taken. Probe the configured port first, then the common fallbacks.
+    preferred = cfg.daemon.port
+    candidate_ports = [preferred] + [p for p in (preferred + 1, preferred + 2, 7070) if p != preferred]
+
+    data = None
+    live_port = None
+    for port in candidate_ports:
+        try:
+            r = httpx.get(f"http://localhost:{port}/api/status", timeout=2)
+            if r.status_code == 200:
+                data = r.json()
+                live_port = port
+                break
+        except Exception:
+            continue
+
+    if data is not None:
+        url = f"http://localhost:{live_port}"
         console.print(f"[bold green]● cortexd running[/bold green]")
-        console.print(f"  uptime: {data.get('uptime_s', '?')}s")
+        console.print(f"  dashboard: [cyan]{url}[/cyan]")
+        if live_port != preferred:
+            console.print(
+                f"  [yellow]note:[/yellow] configured port was {preferred}, "
+                f"daemon fell back to {live_port}"
+            )
+        console.print(f"  uptime:  {data.get('uptime_s', '?')}s")
         console.print(f"  project: {data.get('project_name', '?')}")
         console.print(f"  repo:    {data.get('repo_path', '?')}")
         console.print(f"  files:   {data.get('files', 0)}")
@@ -148,13 +205,19 @@ def status(config):
             for s in skills:
                 t.add_row(s["name"], s["version"], "✓" if s["healthy"] else "✗", str(s["tools"]))
             console.print(t)
-    except Exception:
-        from core.daemon.pid import PidFile
-        pid_file = PidFile(cfg.daemon.pid_file)
-        if pid_file.is_running():
-            console.print("[yellow]cortexd running but HTTP not responding[/yellow]")
-        else:
-            console.print("[red]● cortexd not running[/red]")
+        return
+
+    from core.daemon.pid import PidFile
+    pid_file = PidFile(cfg.daemon.pid_file)
+    if pid_file.is_running():
+        console.print("[yellow]cortexd running but HTTP not responding[/yellow]")
+        console.print(f"  expected dashboard: [cyan]http://localhost:{preferred}[/cyan]")
+    else:
+        console.print("[red]● cortexd not running[/red]")
+        console.print(
+            f"  start it with [cyan]cortex start[/cyan] — "
+            f"dashboard will be at [cyan]http://localhost:{preferred}[/cyan]"
+        )
 
 
 @main.command()
@@ -862,7 +925,9 @@ def reindex(full, workers, with_skills, config):
 def serve(config, with_http):
     """Serve MCP over stdio; optionally run the HTTP dashboard in the same process."""
     cfg = _load_config(config)
-    _setup_logging("warning")
+    # stderr stays at WARNING (MCP stdio must stay clean) but the dashboard
+    # WebSocket gets the full INFO stream via BusLogHandler.
+    _setup_logging("warning", bus_level="info")
 
     sys.path.insert(0, str(Path(__file__).parent.parent))
     from core.storage.storage_manager import StorageManager

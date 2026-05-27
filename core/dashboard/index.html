@@ -76,6 +76,59 @@
     .event { padding: 4px 12px; border-bottom: 1px solid #1a1f27; font-size: 10px; color: var(--muted); }
     .event b { color: var(--blue); font-weight: normal; }
 
+    #log-stream {
+      max-height: 220px;
+      overflow-y: auto;
+      border-top: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, "Cascadia Mono", monospace;
+      font-size: 10px;
+      background: #0d1117;
+    }
+    .log-row {
+      padding: 2px 12px;
+      border-bottom: 1px solid #161b22;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      display: flex;
+      gap: 6px;
+    }
+    .log-row .log-ts { color: var(--muted); flex-shrink: 0; }
+    .log-row .log-level {
+      flex-shrink: 0;
+      width: 50px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .log-row.log-debug .log-level   { color: #6e7681; }
+    .log-row.log-info .log-level    { color: #58a6ff; }
+    .log-row.log-warning .log-level { color: #d29922; }
+    .log-row.log-error .log-level   { color: #f85149; }
+    .log-row.log-critical .log-level { color: #ff7b72; background: #3c0d10; }
+    .log-row .log-logger { color: var(--muted); flex-shrink: 0; }
+    .log-row .log-msg { flex: 1; min-width: 0; }
+    .log-controls {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      font-size: 9px;
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--muted);
+      font-weight: normal;
+    }
+    .log-controls select,
+    .log-controls button {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 4px;
+      font-size: 10px;
+      padding: 1px 6px;
+      cursor: pointer;
+    }
+    .log-controls button.active { background: #1f2d3d; color: var(--blue); }
+
     #graph-canvas { flex: 1; width: 100%; cursor: default; }
     #graph-canvas.grabbing { cursor: grabbing; }
     #graph-canvas.hover-node { cursor: pointer; }
@@ -397,6 +450,20 @@
     <div id="file-list"></div>
     <div class="panel-title">Live Feed</div>
     <div id="feed"></div>
+    <div class="panel-title">
+      <span>Server Logs</span>
+      <span class="log-controls">
+        <select id="log-level-filter" title="Minimum level shown">
+          <option value="DEBUG">debug+</option>
+          <option value="INFO" selected>info+</option>
+          <option value="WARNING">warn+</option>
+          <option value="ERROR">error+</option>
+        </select>
+        <button type="button" id="log-pause" title="Pause auto-scroll">⏸</button>
+        <button type="button" id="log-clear" title="Clear panel">clear</button>
+      </span>
+    </div>
+    <div id="log-stream"></div>
   </div>
 
   <div class="col" id="graph-wrap">
@@ -596,10 +663,15 @@ function connect() {
     loadFiles();
     loadGraph(false);
     refreshIssues();
+    loadLogBacklog();
   };
   ws.onmessage = e => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'ping') return;
+    if (ev.type === 'LOG') {
+      addLogEntry(ev);
+      return;
+    }
     addFeed(ev);
     if (typeof window.cortexOnWsEvent === 'function') window.cortexOnWsEvent(ev);
     if (['SYMBOLS_UPDATED', 'GRAPH_UPDATED', 'REINDEX_DONE'].includes(ev.type)) {
@@ -625,6 +697,69 @@ function addFeed(ev) {
   feed.insertBefore(div, feed.firstChild);
   while (feed.children.length > 40) feed.removeChild(feed.lastChild);
 }
+
+// ── Server Logs panel ──────────────────────────────────────────────────
+const LOG_LEVEL_ORDER = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, CRITICAL: 50 };
+let logMinLevel = 'INFO';
+let logPaused = false;
+const LOG_MAX_ROWS = 500;
+
+function _shortLoggerName(name) {
+  if (!name) return '';
+  if (name.length <= 24) return name;
+  const parts = name.split('.');
+  return parts.length > 1 ? parts.slice(-2).join('.') : name.slice(-24);
+}
+
+function addLogEntry(ev) {
+  const data = ev.data || {};
+  const level = (data.level || 'INFO').toUpperCase();
+  const threshold = LOG_LEVEL_ORDER[logMinLevel] || 20;
+  if ((LOG_LEVEL_ORDER[level] || 20) < threshold) return;
+
+  const stream = document.getElementById('log-stream');
+  if (!stream) return;
+
+  const row = document.createElement('div');
+  row.className = `log-row log-${level.toLowerCase()}`;
+  const ts = new Date(ev.ts * 1000).toLocaleTimeString('en', { hour12: false });
+  row.innerHTML =
+    `<span class="log-ts">${ts}</span>` +
+    `<span class="log-level">${level}</span>` +
+    `<span class="log-logger">${escHtml(_shortLoggerName(data.logger || ''))}</span>` +
+    `<span class="log-msg">${escHtml(data.message || '')}</span>`;
+  stream.appendChild(row);
+
+  while (stream.children.length > LOG_MAX_ROWS) stream.removeChild(stream.firstChild);
+
+  if (!logPaused) stream.scrollTop = stream.scrollHeight;
+}
+
+async function loadLogBacklog() {
+  const stream = document.getElementById('log-stream');
+  if (!stream) return;
+  try {
+    const r = await fetch('/api/logs?limit=200');
+    const data = await r.json();
+    stream.innerHTML = '';
+    for (const ev of data.logs || []) addLogEntry(ev);
+  } catch {}
+}
+
+document.getElementById('log-level-filter')?.addEventListener('change', e => {
+  logMinLevel = e.target.value;
+  loadLogBacklog();
+});
+document.getElementById('log-pause')?.addEventListener('click', e => {
+  logPaused = !logPaused;
+  e.currentTarget.classList.toggle('active', logPaused);
+  e.currentTarget.textContent = logPaused ? '▶' : '⏸';
+  e.currentTarget.title = logPaused ? 'Resume auto-scroll' : 'Pause auto-scroll';
+});
+document.getElementById('log-clear')?.addEventListener('click', () => {
+  const stream = document.getElementById('log-stream');
+  if (stream) stream.innerHTML = '';
+});
 
 function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');

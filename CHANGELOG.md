@@ -4,7 +4,11 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **Server Logs panel in the dashboard** — `cortex start` and `cortex serve` now stream their Python logger output to the web UI over the existing WebSocket. A new `BusLogHandler` is attached to the root logger and publishes `LOG` events on the event bus; the dashboard left column gets a dedicated panel with level filter (debug/info/warn/error), pause/resume auto-scroll, and clear. A 500-entry ring buffer on the bus + new `/api/logs` endpoint backfills history when the dashboard reconnects.
+- **Dual-level logging in `cortex serve`** — stderr stays at WARNING (MCP runs over stdio and must stay clean) but the bus handler stays at INFO so the dashboard sees the full stream. `_setup_logging` gained an optional `bus_level` kwarg and is now idempotent (re-attaching cortex handlers replaces the previous pair instead of duplicating).
+- **`cortex status` shows the dashboard URL** — prints `dashboard: http://localhost:<port>` as the first line when the daemon is reachable, including a warning if the live port differs from the configured one (port-fallback case). When the daemon isn't running, prints the URL it *would* listen on plus a hint to run `cortex start`. Probing now tries the configured port plus a couple of common fallbacks before giving up.
 
 ## [0.0.5] — 2026-05-27
 

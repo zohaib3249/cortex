@@ -287,6 +287,20 @@ class HttpServer:
         async def skills():
             return self._skill_loader.get_skill_status()
 
+        @app.get("/api/logs")
+        async def logs(limit: int = 200):
+            """Recent server logs (cortex start / cortex serve)."""
+            from .event_bus import get_bus
+
+            cap = min(max(limit, 1), 500)
+            events = get_bus().recent_logs(limit=cap)
+            return {
+                "logs": [
+                    {"type": e.type, "data": e.data, "ts": e.timestamp}
+                    for e in events
+                ],
+            }
+
         @app.get("/api/graph")
         async def graph(limit: int = 1500):
             if self._graph is None:
