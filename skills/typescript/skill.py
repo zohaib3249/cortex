@@ -13,6 +13,11 @@ class TypeScriptSkill(Skill):
     version = "0.2.0"
     languages = ["typescript"]
     file_patterns = ["*.ts", "*.tsx"]
+    default_ignores = [
+        "**/*.d.ts",
+        "**/*.tsbuildinfo",
+        "**/*.js.map",
+    ]
 
     def __init__(self):
         self._core = None

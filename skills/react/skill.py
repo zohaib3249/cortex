@@ -16,6 +16,13 @@ class ReactSkill(Skill):
     version = "0.2.0"
     languages = ["javascript", "typescript"]
     file_patterns = ["*.jsx", "*.tsx"]
+    default_ignores = [
+        "build/",
+        "dist/",
+        ".parcel-cache/",
+        "storybook-static/",
+        "**/*.stories.tsx.snap",
+    ]
 
     def __init__(self):
         self._core = None

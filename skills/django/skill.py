@@ -31,6 +31,15 @@ class DjangoSkill(Skill):
     version = "0.2.0"
     languages = ["python"]
     file_patterns = ["*.py"]
+    default_ignores = [
+        "**/migrations/",
+        "staticfiles/",
+        "media/",
+        "static/admin/",
+        "static/rest_framework/",
+        "**/__pycache__/",
+        "**/*.pyc",
+    ]
 
     def __init__(self):
         self._core = None

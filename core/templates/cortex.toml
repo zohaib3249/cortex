@@ -16,24 +16,10 @@ active = []
 
 [watcher]
 debounce_ms = 300
-# Also reads .cortex/cortexignore (created on init/start if missing).
-ignore = [
-  "node_modules",
-  ".git",
-  "__pycache__",
-  "*.pyc",
-  ".venv",
-  "dist",
-  "build",
-  ".next",
-  ".nuxt",
-  "out",
-  ".cache",
-  "coverage",
-  "target",
-  ".cortex",
-  ".cortex/**",
-]
+# Default ignore patterns live in .cortex/cortexignore (consolidated from
+# Cortex defaults + active skills). Add extras here only if you want them
+# applied even when cortexignore is empty.
+ignore = []
 
 [storage]
 metadata_db = ".cortex/metadata.db"

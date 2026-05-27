@@ -533,6 +533,7 @@ const graphFilter = {
   query: '',
   regex: false,
   fileOnly: '',
+  folderOnly: '',
   types: new Set(GRAPH_NODE_TYPES),
   includeNeighbors: true,
 };
@@ -698,8 +699,9 @@ function renderTreeNode(node, depth = 0, prefix = '') {
     const fullPath = prefix ? `${prefix}/${name}` : name;
     const isOpen = expandedFolders.has(fullPath);
     const child = node.children[name];
+    const folderActive = graphFilter.folderOnly === fullPath ? ' active' : '';
     html += `<div class="tree-folder" data-folder="${escHtml(fullPath)}">
-      <div class="tree-row folder-row${isOpen ? ' open' : ''}" style="padding-left:${6 + pad}px" data-folder="${escHtml(fullPath)}">
+      <div class="tree-row folder-row${isOpen ? ' open' : ''}${folderActive}" style="padding-left:${6 + pad}px" data-folder="${escHtml(fullPath)}">
         <span class="chevron">${isOpen ? '▼' : '▶'}</span>
         <span class="icon">📁</span>
         <span class="name">${escHtml(name)}</span>
@@ -762,8 +764,21 @@ document.getElementById('file-list').addEventListener('click', e => {
   const folderRow = e.target.closest('.folder-row');
   if (folderRow) {
     const folder = folderRow.dataset.folder;
+    // Chevron click → toggle expand only. Folder body click → also scope graph.
+    const isChevron = !!e.target.closest('.chevron');
     if (expandedFolders.has(folder)) expandedFolders.delete(folder);
     else expandedFolders.add(folder);
+    if (!isChevron) {
+      // Toggle: clicking the active folder again clears the scope.
+      if (graphFilter.folderOnly === folder) {
+        graphFilter.folderOnly = '';
+      } else {
+        graphFilter.folderOnly = folder;
+        graphFilter.fileOnly = '';
+        if (selectedPath) deselectFile();
+      }
+      applyGraphFilters();
+    }
     refreshFileTree();
     return;
   }
@@ -879,6 +894,20 @@ function nodeInFileScope(n, filePath) {
   return false;
 }
 
+function nodeInFolderScope(n, folderRel) {
+  // folderRel is a repo-relative path like "core/watcher".
+  // Node files are absolute. Match either the repo-absolute prefix
+  // or any "/<folderRel>/" segment so the same logic works regardless
+  // of repoPath being available.
+  if (!folderRel) return true;
+  const f = n.file || (n.id?.startsWith('file:') ? n.id.slice(5) : '');
+  if (!f) return false;
+  const abs = repoPath ? `${repoPath}/${folderRel}` : '';
+  if (abs && (f === abs || f.startsWith(`${abs}/`))) return true;
+  if (f.includes(`/${folderRel}/`) || f.endsWith(`/${folderRel}`)) return true;
+  return false;
+}
+
 function initGraphTypeChips() {
   const el = document.getElementById('graph-type-chips');
   if (!el || el.dataset.ready) return;
@@ -947,6 +976,9 @@ function applyGraphFilters() {
   if (graphFilter.fileOnly) {
     nodes = nodes.filter(n => nodeInFileScope(n, graphFilter.fileOnly));
   }
+  if (graphFilter.folderOnly) {
+    nodes = nodes.filter(n => nodeInFolderScope(n, graphFilter.folderOnly));
+  }
   const primaryMatch = new Set();
   if (graphFilter.query.trim()) {
     for (const n of nodes) {
@@ -987,8 +1019,10 @@ function clearGraphFilters() {
   graphFilter.query = '';
   graphFilter.regex = false;
   graphFilter.fileOnly = '';
+  graphFilter.folderOnly = '';
   graphFilter.includeNeighbors = true;
   graphFilter.types = new Set(GRAPH_NODE_TYPES);
+  refreshFileTree();
   const search = document.getElementById('graph-search');
   if (search) search.value = '';
   const regex = document.getElementById('graph-regex');
@@ -1009,7 +1043,7 @@ function updateGraphStatsLabel() {
   let label = total && shown !== total
     ? `${shown}/${total} nodes · ${edges} edges`
     : `${shown} nodes · ${edges} edges`;
-  const filtering = graphFilter.query || graphFilter.fileOnly
+  const filtering = graphFilter.query || graphFilter.fileOnly || graphFilter.folderOnly
     || graphFilter.types.size < GRAPH_NODE_TYPES.length;
   if (filtering) {
     const m = graphNodes.filter(n => n._match).length;
@@ -1560,6 +1594,14 @@ function deselectFile() {
   updateSelectionChrome();
   paintAgentContext();
   paintIssuesPanel();
+  // Clear the graph file scope set by selectFile (folderOnly is left alone).
+  if (graphFilter.fileOnly) {
+    graphFilter.fileOnly = '';
+    document.getElementById('graph-file-selected')?.classList.remove('active');
+    const sel = document.getElementById('graph-file-filter');
+    if (sel) sel.value = '';
+    applyGraphFilters();
+  }
   refreshFileTree();
 }
 
@@ -1578,6 +1620,16 @@ function selectFile(path) {
   refreshFileTree();
   loadAgentContext(path);
   if (issuesScope === 'file') loadIssuesForFile(path);
+  // File and folder scopes are mutually exclusive — clicking a file clears any folder scope.
+  graphFilter.folderOnly = '';
+  graphFilter.fileOnly = path;
+  const sel = document.getElementById('graph-file-filter');
+  if (sel) {
+    populateGraphFileFilter();
+    sel.value = path;
+  }
+  document.getElementById('graph-file-selected')?.classList.add('active');
+  applyGraphFilters();
   const node = graphNodes.find(n => n.file === path || n.id === `file:${path}`);
   if (node) { node.x = canvas.width / 2; node.y = canvas.height / 2; }
 }

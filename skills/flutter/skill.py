@@ -31,6 +31,27 @@ class FlutterSkill(Skill):
     version = "0.3.0"
     languages = ["dart"]
     file_patterns = ["*.dart", "pubspec.yaml"]
+    default_ignores = [
+        "build/",
+        ".dart_tool/",
+        ".pub-cache/",
+        ".pub/",
+        "**/generated/",
+        "*.g.dart",
+        "*.freezed.dart",
+        "*.gr.dart",
+        "*.config.dart",
+        "*.mocks.dart",
+        "ios/Pods/",
+        "macos/Pods/",
+        "android/.gradle/",
+        "android/build/",
+        "android/app/build/",
+        "ios/build/",
+        "ios/DerivedData/",
+        "windows/build/",
+        "linux/build/",
+    ]
 
     def __init__(self):
         self._core = None

@@ -35,7 +35,12 @@ class CortexDaemon:
 
         from core.watcher.cortexignore_setup import ensure_cortexignore
 
-        if ensure_cortexignore(self.config.project_root):
+        if ensure_cortexignore(
+            self.config.project_root,
+            toml_patterns=self.config.watcher.ignore,
+            active_skills=self.config.skills,
+            overwrite=False,
+        ):
             logger.info(
                 "created .cortex/cortexignore — edit it to exclude paths from indexing"
             )
@@ -103,6 +108,7 @@ class CortexDaemon:
             debounce_ms=self.config.watcher.debounce_ms,
             ignore_patterns=self.config.watcher.ignore,
             dispatcher=dispatcher,
+            storage=self._storage_manager,
         )
         self.supervisor.add("watcher", self._watcher.run)
         self.shutdown.register("watcher", self._watcher)
@@ -150,9 +156,10 @@ class CortexDaemon:
         if self._mcp_server:
             await self._mcp_server.reload_skills(active)
         if self._watcher:
-            self._watcher.apply_watcher_config(
-                raw.get("watcher", {}).get("ignore", self.config.watcher.ignore)
-            )
+            new_patterns = raw.get("watcher", {}).get("ignore", self.config.watcher.ignore)
+            # reload_with_diff also re-reads cortexignore from disk, so a single
+            # call handles both cortex.toml and cortexignore edits.
+            await self._watcher.reload_with_diff(new_patterns)
         logger.info("config hot-reload — skills: %s", ", ".join(active) or "(none)")
 
     async def _config_watch_loop(self) -> None:

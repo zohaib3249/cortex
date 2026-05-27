@@ -137,6 +137,16 @@ DEFAULT_IGNORE = [
 
 WATCHED_EXTENSIONS = {".py", ".js", ".ts", ".tsx", ".jsx"}
 
+# Hard guardrails — always ignored regardless of cortexignore contents.
+# Without these, a user emptying the file could index `.git` or `.cortex`
+# itself, both of which would corrupt the index or burn disk.
+HARDCODED_IGNORE = [
+    ".cortex",
+    ".cortex/**",
+    ".git",
+    ".git/**",
+]
+
 
 @dataclass
 class _Pattern:
@@ -150,8 +160,23 @@ class IgnoreRules:
     def __init__(self, patterns: list[str], repo_path: Path):
         self._repo_path = Path(repo_path).resolve()
         self._toml_patterns = list(patterns)
-        combined = list(DEFAULT_IGNORE) + self._toml_patterns + self._load_cortexignore()
-        self._patterns = self._compile(combined)
+        self._patterns = self._compile(self._merge_sources())
+
+    def _merge_sources(self) -> list[str]:
+        """
+        Resolve the active rule set.
+
+        Precedence:
+          - If .cortex/cortexignore exists AND has any non-comment line:
+              HARDCODED_IGNORE + cortexignore lines
+              (file is the policy — DEFAULT_IGNORE and TOML patterns ignored)
+          - Otherwise (file missing or only comments / whitespace):
+              HARDCODED_IGNORE + DEFAULT_IGNORE + TOML patterns
+        """
+        user_lines = self._load_cortexignore()
+        if user_lines:
+            return list(HARDCODED_IGNORE) + user_lines
+        return list(HARDCODED_IGNORE) + list(DEFAULT_IGNORE) + self._toml_patterns
 
     def _load_cortexignore(self) -> list[str]:
         from core.config_paths import cortexignore_path, legacy_cortexignore_path
@@ -193,9 +218,8 @@ class IgnoreRules:
         return out
 
     def reload(self) -> None:
-        """Re-read .cortexignore (e.g. after file change)."""
-        combined = list(DEFAULT_IGNORE) + self._toml_patterns + self._load_cortexignore()
-        self._patterns = self._compile(combined)
+        """Re-read .cortexignore (e.g. after file change) and recompile."""
+        self._patterns = self._compile(self._merge_sources())
 
     def set_toml_patterns(self, patterns: list[str]) -> None:
         self._toml_patterns = list(patterns)

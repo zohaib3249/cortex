@@ -110,6 +110,101 @@ jobs:
           echo "new=$NEW" >> "$GITHUB_OUTPUT"
           echo "Publishing v$NEW"
 
+      - name: Promote CHANGELOG Unreleased section
+        id: changelog_promote
+        run: |
+          set -euo pipefail
+          NEW="${{ steps.version.outputs.new }}"
+          CUR="${{ steps.current.outputs.version }}"
+          FILE="CHANGELOG.md"
+
+          if [ ! -f "$FILE" ]; then
+            echo "no CHANGELOG.md — skip promotion"
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Skip if `## [Unreleased]` is absent or empty (only blank lines/comments
+          # before the next `## [` header). In that case the maintainer either
+          # already promoted by hand, or there's nothing to ship under this tag.
+          HAS_BODY=$(python - "$FILE" <<'PY'
+          import re, sys, pathlib
+          text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          m = re.search(r'^## \[Unreleased\][^\n]*\n(.*?)(?=^## \[)', text, re.S | re.M)
+          if not m:
+              print(0)
+              sys.exit(0)
+          # Strip HTML comments and the "Nothing yet" placeholder before checking
+          # whether the user added real content. This makes a no-op release a no-op.
+          body = re.sub(r'<!--.*?-->', '', m.group(1), flags=re.S)
+          lines = [l.strip() for l in body.splitlines() if l.strip()]
+          lines = [l for l in lines if l not in ("_Nothing yet._", "_Nothing yet_", "Nothing yet.")]
+          print(1 if lines else 0)
+          PY
+          )
+
+          if [ "$HAS_BODY" != "1" ]; then
+            echo "Unreleased section is empty — skip promotion"
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          DATE=$(date -u +%Y-%m-%d)
+          REPO="${{ github.repository }}"
+
+          python - "$FILE" "$NEW" "$DATE" "$CUR" "$REPO" <<'PY'
+          import pathlib, re, sys
+
+          path, new, date, prev, repo = sys.argv[1:6]
+          text = pathlib.Path(path).read_text(encoding="utf-8")
+
+          # 1. Rename `## [Unreleased]` → `## [NEW] — DATE` and insert a fresh
+          #    empty `## [Unreleased]` block above it.
+          new_unreleased = (
+              "## [Unreleased]\n"
+              "\n"
+              "_Nothing yet._\n"
+              "\n"
+          )
+          text, n = re.subn(
+              r'^## \[Unreleased\][^\n]*\n',
+              new_unreleased + f"## [{new}] — {date}\n",
+              text,
+              count=1,
+              flags=re.M,
+          )
+          if n != 1:
+              sys.exit(f"failed to find `## [Unreleased]` header in {path}")
+
+          # 2. Rewrite compare-link footer:
+          #    - Update `[Unreleased]: …/compare/vPREV...HEAD` → `…/compare/vNEW...HEAD`
+          #    - Insert a new `[NEW]: …/compare/vPREV...vNEW` line right after.
+          unreleased_re = re.compile(
+              r'^\[Unreleased\]: .+/compare/v[^\s]+?\.\.\.HEAD$',
+              re.M,
+          )
+          new_unreleased_link = (
+              f"[Unreleased]: https://github.com/{repo}/compare/v{new}...HEAD\n"
+              f"[{new}]: https://github.com/{repo}/compare/v{prev}...v{new}"
+          )
+          text, n = unreleased_re.subn(new_unreleased_link, text, count=1)
+          if n != 1:
+              # No footer present (or unexpected shape) — append fresh links at EOF.
+              if not text.endswith("\n"):
+                  text += "\n"
+              text += (
+                  "\n<!-- Compare links -->\n"
+                  f"[Unreleased]: https://github.com/{repo}/compare/v{new}...HEAD\n"
+                  f"[{new}]: https://github.com/{repo}/compare/v{prev}...v{new}\n"
+              )
+
+          pathlib.Path(path).write_text(text, encoding="utf-8")
+          PY
+
+          echo "changed=1" >> "$GITHUB_OUTPUT"
+          echo "--- CHANGELOG.md after promotion (first 40 lines) ---"
+          head -n 40 "$FILE"
+
       - name: Commit version bump
         if: steps.version.outputs.commit_bump == '1'
         run: |
@@ -117,7 +212,24 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pyproject.toml
+          if [ "${{ steps.changelog_promote.outputs.changed }}" = "1" ]; then
+            git add CHANGELOG.md
+          fi
           git commit -m "chore(release): v${{ steps.version.outputs.new }}"
+
+      # When workflow_dispatch keeps the version the same (no bump commit) but
+      # CHANGELOG was still promoted, ship the CHANGELOG promotion as its own
+      # commit so the tag points at a tree that has the promoted entries.
+      - name: Commit CHANGELOG promotion (no bump path)
+        if: >-
+          steps.version.outputs.commit_bump != '1' &&
+          steps.changelog_promote.outputs.changed == '1'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "docs(changelog): promote Unreleased → v${{ steps.version.outputs.new }}"
 
       - name: Create and push tag
         id: tag_push
@@ -135,7 +247,8 @@ jobs:
             git tag "$TAG"
           fi
 
-          if [ "${{ steps.version.outputs.commit_bump }}" = "1" ]; then
+          if [ "${{ steps.version.outputs.commit_bump }}" = "1" ] || \
+             [ "${{ steps.changelog_promote.outputs.changed }}" = "1" ]; then
             git push origin "HEAD:${BR}"
           fi
 
@@ -231,6 +344,17 @@ jobs:
               git revert --no-edit "$BUMP_SHA" || true
               git push origin "HEAD:${BR}" || true
               echo "reverted bump commit $BUMP_SHA"
+            fi
+          fi
+
+          # Revert the standalone CHANGELOG-promotion commit (no-bump path).
+          if [ "${{ steps.version.outputs.commit_bump }}" != "1" ] && \
+             [ "${{ steps.changelog_promote.outputs.changed }}" = "1" ]; then
+            CL_SHA=$(git log --oneline origin/"$BR" | grep "docs(changelog): promote Unreleased → v${NEW}" | head -1 | awk '{print $1}')
+            if [ -n "$CL_SHA" ]; then
+              git revert --no-edit "$CL_SHA" || true
+              git push origin "HEAD:${BR}" || true
+              echo "reverted CHANGELOG promotion $CL_SHA"
             fi
           fi
           echo "Rollback complete."

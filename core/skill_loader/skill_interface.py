@@ -7,6 +7,9 @@ class Skill(ABC):
     version: str = "0.1.0"
     languages: list[str] = []
     file_patterns: list[str] = []
+    # Paths this skill should NEVER index (build output, generated code, vendor caches).
+    # Merged into the consolidated cortexignore at init/sync time.
+    default_ignores: list[str] = []
 
     @abstractmethod
     def register(self, core) -> None:

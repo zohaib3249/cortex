@@ -15,6 +15,15 @@ class NextjsSkill(Skill):
     version = "0.2.0"
     languages = ["typescript", "javascript"]
     file_patterns = ["*.tsx", "*.ts", "*.jsx", "*.js"]
+    default_ignores = [
+        ".next/",
+        ".turbo/",
+        ".vercel/",
+        ".swc/",
+        "out/",
+        "**/*.tsbuildinfo",
+        "**/.next/cache/",
+    ]
 
     def __init__(self):
         self._core = None

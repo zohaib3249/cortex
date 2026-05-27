@@ -19,6 +19,16 @@ class CSharpSkill(Skill):
     version = "0.1.0"
     languages = ["csharp"]
     file_patterns = ["*.cs"]
+    default_ignores = [
+        "bin/",
+        "obj/",
+        "**/Migrations/",
+        "**/*.Designer.cs",
+        "**/*.g.cs",
+        "**/*.g.i.cs",
+        "TestResults/",
+        "packages/",
+    ]
 
     def __init__(self):
         self._core = None

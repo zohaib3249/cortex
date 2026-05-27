@@ -6,12 +6,31 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **`cortex serve` now runs the file watcher** alongside the MCP server, so the SQLite index stays in sync with the codebase even when only `serve` is running (no separate `cortex start` daemon needed). Previously a long-running editor MCP session would drift away from the real codebase on every edit.
+- **Cortexignore is the single source of truth** — when `.cortex/cortexignore` exists and has any non-comment line, only those rules apply at runtime (`DEFAULT_IGNORE` and `[watcher] ignore` are no longer merged in). Removing a line now actually un-ignores that path (the previously-reported bug). Built-in hard guardrails (`.cortex/`, `.git/`) are kept regardless, so an empty file cannot corrupt the index.
+- **Live cortexignore reload with diff-reindex** — editing the ignore file no longer requires a restart. The existing config-watch poller routes the change through new `FileWatcher.reload_with_diff()`, which snapshots `before = indexed files`, recompiles rules, computes `after = files matching new rules`, and dispatches `DELETED` for `before - after` + `CREATED` for `after - before`. Same path handles edits to `[watcher] ignore` in `cortex.toml`.
+- **Consolidated cortexignore on init** — `cortex init` writes a single file containing `DEFAULT_IGNORE` + every active skill's `default_ignores` + `[watcher] ignore`, grouped by section with comment headers and deduped. New `Skill.default_ignores` class attribute populated for Flutter (build/, .dart_tool/, *.g.dart, …), Django (migrations/, staticfiles/, …), Next.js (.next/, .turbo/, .vercel/, …), React (build/, storybook-static/, …), TypeScript (*.d.ts, …), Go (vendor/, *.pb.go, …), C# (bin/, obj/, Migrations/, *.Designer.cs, …).
+- **`--force-cortexignore` flag** for `cortex init` — overwrites an existing cortexignore without prompting. Without the flag, `init` asks before overwriting (default = No). `cortex serve` / `cortex start` never overwrite.
+- **Dashboard graph scoping by tree click** — clicking a folder in the file tree filters the graph to nodes belonging to that folder (and its descendants); clicking a file scopes to just that file. Clicking the same folder/file again clears the scope. The scoped folder is highlighted blue in the tree, matching the existing file-selection style. File and folder scopes are mutually exclusive.
+
+### Changed
+
+- Removed duplicate `[watcher] ignore` lists in `core/templates/cortex.toml`, `core/config_paths.py:_default_template_text`, and `core/init_setup.py:render_cortex_toml`. All three now write `ignore = []` and defer to the consolidated cortexignore.
+- `FileWatcher.apply_watcher_config` kept for cheap reload (TOML-only changes); new `reload_with_diff` does the heavy snapshot + dispatch work. Daemon `_reload_runtime_config` and `serve`'s `on_config_change` both call `reload_with_diff` so cortexignore edits trigger reindex in either run mode.
+
+## [0.0.4] — 2026-05-27
+
+### Added
+
 - **`search` MCP tool** — deep cross-table search across classes, methods, functions, constants, imports, and files. Supports `kind`, `path_filter`, `language`, `base_class`, `decorator`, `has_arg`, `returns`, `is_async`, sort, and pagination. Complements `search_codebase` when precision filters or paginated results are needed.
 - **`SymbolRepository.deep_search`** — backing implementation for the new `search` tool, with cross-section filter gating to prevent class/method filter leakage.
 - **Agent workflow prompts** under `docs/workflows/` — copy-paste prompts for understanding a codebase, adding features, debugging, refactoring, code review, and full-stack tracing.
 - **`CLAUDE.md` template** under `core/integrations/templates/` — condensed quick-reference rules installed for Claude Code users, with Tool Priority table that defers to the full `cortex.md` manual.
 - **Tool Priority table** in `AGENT_RULES.md` template — enforces MCP-first behavior across all installed agents (Claude, Cursor, Cline, Continue).
 - **Ready-to-paste prompts** in `integrations/claude-code/example_prompts.md` — expanded with placeholders for the most common agent tasks.
+- **PyPI changelog wiring** — `[project.urls]` in `pyproject.toml` (Homepage, Repository, Changelog, Issues) and a Changelog bullet in `README.pypi.md`. PyPI now shows a sidebar link to this file.
+- **GitHub Release notes from CHANGELOG** — `.github/workflows/release.yml` now extracts the matching `## [X.Y.Z]` section (or `[Unreleased]` fallback) and posts it as the release body, with a trailing "Full diff" compare link.
+- **Compare links footer** in this CHANGELOG so each `## [x.y.z]` heading is a clickable diff URL.
 
 ### Fixed
 
@@ -41,7 +60,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.4...HEAD
+[0.0.4]: https://github.com/zohaib3249/cortex/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/zohaib3249/cortex/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/zohaib3249/cortex/compare/v0.0.1...v0.0.2
 [0.0.1]: https://github.com/zohaib3249/cortex/releases/tag/v0.0.1

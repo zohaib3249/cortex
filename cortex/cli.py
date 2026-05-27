@@ -27,13 +27,36 @@ def _load_config(config_path: str | None = None):
     return load_config(p)
 
 
-def _ensure_cortexignore(project_root: Path) -> None:
+def _ensure_cortexignore(
+    project_root: Path,
+    *,
+    toml_patterns: list[str] | None = None,
+    active_skills: list[str] | None = None,
+    overwrite: bool | None = False,
+) -> None:
+    """Wrapper around ensure_cortexignore that handles console messaging.
+
+    `overwrite=False` (default) leaves an existing file alone silently — used
+    by `start` / `serve` which run on every boot.
+    `overwrite=None` (interactive) prompts the user with default = No — used
+    by `init`.
+    `overwrite=True` skips the prompt (e.g. `init --force-cortexignore`).
+    """
     from core.config_paths import cortexignore_path
     from core.watcher.cortexignore_setup import ensure_cortexignore
 
     path = cortexignore_path(project_root)
-    if ensure_cortexignore(project_root):
-        console.print(f"[green]created[/green] {path} — add paths to exclude from indexing")
+    existed = path.exists()
+    wrote = ensure_cortexignore(
+        project_root,
+        toml_patterns=toml_patterns,
+        active_skills=active_skills,
+        overwrite=overwrite,
+    )
+    if wrote and not existed:
+        console.print(f"[green]created[/green] {path} — edit to exclude paths from indexing")
+    elif wrote:
+        console.print(f"[green]refreshed[/green] {path} — consolidated defaults written")
     elif not path.exists():
         console.print(f"[yellow]could not create {path}[/yellow]")
 
@@ -65,7 +88,12 @@ def shell_cmd(config):
 def start(config):
     """Start the Cortex daemon."""
     cfg = _load_config(config)
-    _ensure_cortexignore(cfg.project_root)
+    _ensure_cortexignore(
+        cfg.project_root,
+        toml_patterns=cfg.watcher.ignore,
+        active_skills=cfg.skills,
+        overwrite=False,
+    )
     _setup_logging(cfg.daemon.log_level)
 
     from core.daemon.daemon import CortexDaemon
@@ -148,7 +176,12 @@ def restart(config):
 @click.option("--skills", default=None, help="Comma-separated skills (e.g. python,django)")
 @click.option("--log-level", default=None, type=click.Choice(["debug", "info", "warning", "error"]))
 @click.option("--force", is_flag=True, help="Overwrite existing .cortex/cortex.toml")
-def init(project_name, port, repo_path, skills, log_level, yes, force):
+@click.option(
+    "--force-cortexignore",
+    is_flag=True,
+    help="Also overwrite existing .cortex/cortexignore (default: prompt)",
+)
+def init(project_name, port, repo_path, skills, log_level, yes, force, force_cortexignore):
     """Initialize Cortex: create .cortex/cortex.toml with project settings."""
     from core.config_paths import CONFIG_IN_CORTEX
     from core.init_setup import collect_init_settings, write_init_config
@@ -180,7 +213,14 @@ def init(project_name, port, repo_path, skills, log_level, yes, force):
     cortex_dir.mkdir(exist_ok=True)
     (cortex_dir / "logs").mkdir(exist_ok=True)
 
-    _ensure_cortexignore(cwd)
+    # On init: build a fresh consolidated cortexignore. If one already exists
+    # and the user didn't pass --force, prompt with default = No.
+    _ensure_cortexignore(
+        cwd,
+        toml_patterns=None,  # no extra TOML overrides at init time
+        active_skills=list(settings.skills or []),
+        overwrite=(True if force_cortexignore else None),
+    )
 
     console.print()
     console.print(f"[green]✓[/green] Config: {config_path}")
@@ -838,6 +878,20 @@ def serve(config, with_http):
     async def run():
         from core.config_paths import read_active_skills
         from core.config_reload import watch_project_config
+        from core.watcher.cortexignore_setup import ensure_cortexignore
+        from core.watcher.watcher import FileWatcher
+        from core.watcher.dispatcher import Dispatcher
+        from core.metadata.metadata_engine import MetadataEngine
+        from core.parser.parser_engine import ParserEngine
+
+        # Create the file on first boot, never overwrite an existing one here —
+        # serve runs every time the editor reconnects.
+        ensure_cortexignore(
+            cfg.project_root,
+            toml_patterns=cfg.watcher.ignore,
+            active_skills=cfg.skills,
+            overwrite=False,
+        )
 
         storage = StorageManager(cfg.storage)
         await storage.initialize()
@@ -854,6 +908,23 @@ def serve(config, with_http):
             repo_path=cfg.repo_path,
             project_name=cfg.project_name,
         )
+
+        # File watcher — keeps the SQLite index in sync with disk while serving MCP.
+        # Without this, a long-running serve process would drift away from the real
+        # codebase on every edit.
+        dispatcher = Dispatcher(
+            ParserEngine(),
+            MetadataEngine(storage, graph),
+            skill_loader,
+        )
+        watcher = FileWatcher(
+            repo_path=cfg.repo_path,
+            debounce_ms=cfg.watcher.debounce_ms,
+            ignore_patterns=cfg.watcher.ignore,
+            dispatcher=dispatcher,
+            storage=storage,
+        )
+        watcher_task = asyncio.create_task(watcher.run(), name="cortex-watcher")
 
         http_server: HttpServer | None = None
         http_task: asyncio.Task | None = None
@@ -886,8 +957,11 @@ def serve(config, with_http):
                 http_task = asyncio.create_task(http_server.run(), name="cortex-http")
 
         async def on_config_change() -> None:
+            # Fires on edits to cortex.toml OR cortexignore (both are polled
+            # by core.config_reload.watch_project_config).
             active = read_active_skills(cfg.project_root)
             await mcp.reload_skills(active)
+            await watcher.reload_with_diff(cfg.watcher.ignore)
 
         watch_task = asyncio.create_task(
             watch_project_config(cfg.project_root, on_config_change),
@@ -899,6 +973,9 @@ def serve(config, with_http):
             watch_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await watch_task
+            watcher.stop()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher_task
             if http_server is not None:
                 http_server.stop()
             if http_task is not None:

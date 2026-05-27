@@ -19,6 +19,15 @@ class GoSkill(Skill):
     version = "0.1.0"
     languages = ["go"]
     file_patterns = ["*.go"]
+    default_ignores = [
+        "vendor/",
+        "**/*_generated.go",
+        "**/*.pb.go",
+        "**/*.gen.go",
+        "**/mock_*.go",
+        "**/*_mock.go",
+        "bin/",
+    ]
 
     def __init__(self):
         self._core = None
