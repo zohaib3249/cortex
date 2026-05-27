@@ -47,7 +47,6 @@ class CelerySkill(Skill):
         data = self._skill_store.load("celery")
         if not data:
             return
-        from skills.celery.parser.task_parser import TaskInfo
         for name, t in data.get("tasks", {}).items():
             if isinstance(t, dict):
                 self._tasks[name] = _DictProxy(t)

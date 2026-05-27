@@ -17,19 +17,36 @@
   }
 
   function showView(name) {
-    const dash = document.getElementById('view-dashboard');
-    const ops = document.getElementById('view-operations');
-    const bDash = document.getElementById('nav-dashboard');
-    const bOps = document.getElementById('nav-operations');
-    const onDash = name === 'dashboard';
-    if (dash) dash.classList.toggle('hidden-view', !onDash);
-    if (ops) ops.classList.toggle('hidden-view', onDash);
-    if (bDash) bDash.classList.toggle('active', onDash);
-    if (bOps) bOps.classList.toggle('active', !onDash);
-    if (!onDash) loadTools();
+    const views = {
+      dashboard: document.getElementById('view-dashboard'),
+      feed: document.getElementById('view-feed'),
+      logs: document.getElementById('view-logs'),
+      operations: document.getElementById('view-operations'),
+    };
+    const buttons = {
+      dashboard: document.getElementById('nav-dashboard'),
+      feed: document.getElementById('nav-feed'),
+      logs: document.getElementById('nav-logs'),
+      operations: document.getElementById('nav-operations'),
+    };
+    for (const [key, el] of Object.entries(views)) {
+      if (el) el.classList.toggle('hidden-view', key !== name);
+    }
+    for (const [key, btn] of Object.entries(buttons)) {
+      if (btn) btn.classList.toggle('active', key === name);
+    }
+    if (name === 'operations') loadTools();
+    if (name === 'logs' && typeof window.loadLogBacklog === 'function') {
+      window.loadLogBacklog();
+    }
+    if (name === 'feed' && typeof window._rerenderFeed === 'function') {
+      window._rerenderFeed();
+    }
   }
 
   document.getElementById('nav-dashboard')?.addEventListener('click', () => showView('dashboard'));
+  document.getElementById('nav-feed')?.addEventListener('click', () => showView('feed'));
+  document.getElementById('nav-logs')?.addEventListener('click', () => showView('logs'));
   document.getElementById('nav-operations')?.addEventListener('click', () => showView('operations'));
 
   /* —— Reindex log —— */

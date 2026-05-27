@@ -4,13 +4,23 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **Dashboard "Feed" tab** — full-screen, searchable view of every non-LOG event published on the bus (`FILE_CHANGED`, `SYMBOLS_UPDATED`, `GRAPH_UPDATED`, `REINDEX_DONE`, …). Toolbar filters: event-type dropdown (auto-populated as events arrive), free-text or `/regex/` search, pause/resume, clear. 2000-event client-side buffer. The compact sidebar Live Feed panel is removed in favor of this tab, so the left column is just the file tree.
+
+### Fixed
+
+- **File click in the tree now always (re-)scopes the graph** to that file. Previously clicking a file that was *already* selected (e.g. selected earlier via a node click) toggled it off and cleared the graph filter, so the user saw an empty view. The tree-click handler no longer toggles; explicit deselect still works via the context-label "×" and Esc.
+- **`CelerySkill` import error on daemon start** — `skills/celery/skill.py` was importing a non-existent `TaskInfo` symbol from `task_parser.py`. The import was orphaned (unused below the line where it appeared) and is now removed; the celery skill loads cleanly again.
 
 ## [0.0.6] — 2026-05-27
 
 ### Added
 
-- **Server Logs panel in the dashboard** — `cortex start` and `cortex serve` now stream their Python logger output to the web UI over the existing WebSocket. A new `BusLogHandler` is attached to the root logger and publishes `LOG` events on the event bus; the dashboard left column gets a dedicated panel with level filter (debug/info/warn/error), pause/resume auto-scroll, and clear. A 500-entry ring buffer on the bus + new `/api/logs` endpoint backfills history when the dashboard reconnects.
+- **Dashboard "Logs" and "Feed" tabs** — two new full-screen tabs in the header next to Dashboard/Operations.
+  - **Logs**: `cortex start` and `cortex serve` stream Python logger output to the UI over the existing WebSocket. A new `BusLogHandler` publishes `LOG` events on the event bus; the tab has toolbar filters (minimum level, exact logger, free-text or `/regex/` search), pause/resume auto-scroll, line-wrap toggle, clear, reload-from-server, and a "shown / total" counter. A 500-entry ring buffer on the bus + new `/api/logs` endpoint backfills history when the dashboard reconnects. Logs are buffered client-side too (cap 2000) so toggling filters re-renders without losing history.
+  - **Feed**: full-screen, searchable view of every non-LOG event published on the bus (`FILE_CHANGED`, `SYMBOLS_UPDATED`, `GRAPH_UPDATED`, `REINDEX_DONE`, etc.). Filters: event type dropdown (auto-populated as events arrive), free-text or `/regex/` search, pause, clear. 2000-event client-side buffer.
+- **Removed sidebar Live Feed panel** — the small fixed-height `#feed` div is replaced by the dedicated Feed tab so the left column is just the file tree.
 - **Dual-level logging in `cortex serve`** — stderr stays at WARNING (MCP runs over stdio and must stay clean) but the bus handler stays at INFO so the dashboard sees the full stream. `_setup_logging` gained an optional `bus_level` kwarg and is now idempotent (re-attaching cortex handlers replaces the previous pair instead of duplicating).
 - **`cortex status` shows the dashboard URL** — prints `dashboard: http://localhost:<port>` as the first line when the daemon is reachable, including a warning if the live port differs from the configured one (port-fallback case). When the daemon isn't running, prints the URL it *would* listen on plus a hint to run `cortex start`. Probing now tries the configured port plus a couple of common fallbacks before giving up.
 
