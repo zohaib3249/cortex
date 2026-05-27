@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.0.5] — 2026-05-27
+
 ### Added
 
 - **`cortex serve` now runs the file watcher** alongside the MCP server, so the SQLite index stays in sync with the codebase even when only `serve` is running (no separate `cortex start` daemon needed). Previously a long-running editor MCP session would drift away from the real codebase on every edit.
@@ -60,7 +64,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.4...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.5...HEAD
+[0.0.5]: https://github.com/zohaib3249/cortex/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/zohaib3249/cortex/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/zohaib3249/cortex/compare/v0.0.2...v0.0.3
 [0.0.2]: https://github.com/zohaib3249/cortex/compare/v0.0.1...v0.0.2
