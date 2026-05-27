@@ -48,7 +48,7 @@ def _compact_value(value: Any, key: str | None = None) -> Any:
     if isinstance(value, dict):
         return compact_dict(value)
     if isinstance(value, list):
-        return [_compact_value(v) for v in value if v is not None and v != "" and v != []]
+        return [_compact_value(v) for v in value if v is not None and v != "" and v != [] and v != {}]
     return value
 
 
@@ -80,7 +80,7 @@ def compact_dict(data: dict | None) -> dict | None:
                     "line": i.get("line"),
                 }
                 for i in compacted
-                if i.get("name") or i.get("source_module")
+                if isinstance(i, dict) and (i.get("name") or i.get("source_module"))
             ]
         else:
             out[key] = compacted

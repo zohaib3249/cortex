@@ -200,6 +200,37 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
                 storage, graph_engine, skill_loader, repo_path, project_name, budget, sections
             ),
         ),
+        ToolDefinition(
+            name="get_folder_summary",
+            description=(
+                "Return a structured summary for a specific folder: file list, "
+                "language breakdown, top classes/functions, imports used, "
+                "and graph connections. Pass a relative or absolute folder path."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative or absolute folder path to summarize",
+                    },
+                    "depth": {
+                        "type": "integer",
+                        "default": 1,
+                        "description": "How many subfolder levels to include (1=direct children only)",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "default": 50,
+                        "description": "Max symbols to return per folder",
+                    },
+                },
+                "required": ["path"],
+            },
+            handler=lambda path, depth=1, limit=50: compact_dict(
+                _folder_summary(storage, graph_engine, root, path, depth, limit)
+            ),
+        ),
     ])
 
 
@@ -391,25 +422,175 @@ def _exec_neighbors_for_file(graph_engine, file_path: str, depth: int) -> dict:
     }
 
 
+def _folder_summary(storage, graph_engine, root: Path, folder_path: str, depth: int, limit: int) -> dict:
+    """Return structured summary of all indexed files under a folder path."""
+    # Resolve folder
+    p = Path(folder_path)
+    if not p.is_absolute():
+        p = (root / p).resolve()
+    else:
+        p = p.resolve()
+
+    folder_str = str(p)
+
+    # Find all indexed files under this folder
+    all_paths = storage.symbols.all_file_paths()
+    matching: list[str] = []
+    for fp in all_paths:
+        try:
+            Path(fp).resolve().relative_to(p)
+            matching.append(fp)
+        except ValueError:
+            pass
+
+    if not matching:
+        return {
+            "folder": folder_str,
+            "error": "No indexed files found under this path. Try get_repo_overview for available folders.",
+        }
+
+    # Language breakdown
+    lang_counts: dict[str, int] = {}
+    subfolders: dict[str, int] = {}
+    for fp in matching:
+        try:
+            rel = Path(fp).resolve().relative_to(p)
+            parts = rel.parts
+            if len(parts) > 1:
+                sub = parts[0]
+                subfolders[sub] = subfolders.get(sub, 0) + 1
+        except ValueError:
+            pass
+        ext = Path(fp).suffix.lower()
+        lang_counts[ext] = lang_counts.get(ext, 0) + 1
+
+    # Gather symbols from all matching files
+    all_classes: list[dict] = []
+    all_functions: list[dict] = []
+    all_imports: dict[str, int] = {}
+
+    for fp in matching[:200]:  # cap to avoid huge loops
+        meta = storage.symbols.get_file_metadata(fp)
+        if not meta:
+            continue
+        for cls in meta.get("classes", []):
+            all_classes.append({
+                "name": cls["name"],
+                "file": fp,
+                "line_start": cls.get("line_start"),
+                "method_count": len(cls.get("methods", [])),
+                "docstring": (cls.get("docstring") or "")[:80] or None,
+            })
+        for fn in meta.get("functions", []):
+            all_functions.append({
+                "name": fn["name"],
+                "file": fp,
+                "line_start": fn.get("line_start"),
+                "returns": fn.get("returns"),
+                "docstring": (fn.get("docstring") or "")[:80] or None,
+            })
+        for imp in meta.get("imports", []):
+            mod = imp.get("source_module") or imp.get("module") or imp.get("name") or ""
+            if mod:
+                top = mod.split(".")[0]
+                all_imports[top] = all_imports.get(top, 0) + 1
+
+    # Graph edges involving this folder
+    graph_connections: list[dict] = []
+    if graph_engine:
+        from core.graph.graph_models import EdgeType
+        folder_files = {f"file:{fp}" for fp in matching}
+        for edge in graph_engine._storage.all_edges():
+            if edge.type == EdgeType.IMPORTS:
+                if edge.from_id in folder_files:
+                    graph_connections.append({
+                        "from": edge.from_id.replace("file:", ""),
+                        "to": edge.to_id.replace("module:", ""),
+                        "type": "imports",
+                    })
+        graph_connections = graph_connections[:30]
+
+    # Relative file paths
+    rel_files = []
+    for fp in sorted(matching):
+        try:
+            rel_files.append(str(Path(fp).resolve().relative_to(root)))
+        except ValueError:
+            rel_files.append(fp)
+
+    return {
+        "folder": folder_str,
+        "folder_relative": str(p.relative_to(root)) if root in p.parents or p == root else folder_str,
+        "files": len(matching),
+        "file_list": rel_files[:100],
+        "language_breakdown": dict(sorted(lang_counts.items(), key=lambda x: -x[1])),
+        "subfolders": dict(sorted(subfolders.items(), key=lambda x: -x[1])[:20]),
+        "classes": all_classes[:limit],
+        "functions": all_functions[:limit],
+        "top_imports": dict(sorted(all_imports.items(), key=lambda x: -x[1])[:20]),
+        "graph_imports": graph_connections,
+    }
+
+
 def _search_codebase(storage, query: str, limit: int, root: Path) -> list[dict]:
+    """Multi-token search: exact name match, then token-split across symbols, files, docstrings."""
+    tokens = [t for t in query.lower().split() if len(t) > 1]
     q = query.lower()
-    results = []
-    for sym in storage.symbols.find_symbol(query):
+    results: list[dict] = []
+    seen_syms: set[str] = set()
+    seen_files: set[str] = set()
+
+    def _rel(path: str) -> str:
+        try:
+            return str(Path(path).resolve().relative_to(root))
+        except ValueError:
+            return path
+
+    def _add_sym(sym: dict) -> None:
+        key = f"{sym.get('file')}:{sym.get('name')}:{sym.get('line_start')}"
+        if key in seen_syms:
+            return
+        seen_syms.add(key)
         row = {"kind": "symbol", **sym}
         if row.get("file"):
-            try:
-                row["file"] = str(Path(row["file"]).resolve().relative_to(root))
-            except ValueError:
-                pass
+            row["file"] = _rel(row["file"])
+            seen_files.add(row["file"])
         results.append(compact_dict(row))
-    seen = {r.get("file") for r in results}
+
+    # 1. Exact symbol name match (single token)
+    for sym in storage.symbols.find_symbol(query):
+        _add_sym(sym)
+
+    # 2. Per-token symbol name match (multi-word query)
+    if tokens and len(results) < limit:
+        all_syms = storage.symbols.find_symbol("")  # all symbols - may be slow on huge repos
+        if not all_syms:
+            # fallback: search each token individually
+            for token in tokens:
+                if len(results) >= limit:
+                    break
+                for sym in storage.symbols.find_symbol(token):
+                    _add_sym(sym)
+        else:
+            for sym in all_syms:
+                if len(results) >= limit:
+                    break
+                name = (sym.get("name") or "").lower()
+                doc = (sym.get("docstring") or "").lower()
+                file_p = (sym.get("file") or "").lower()
+                if all(t in name or t in doc or t in file_p for t in tokens):
+                    _add_sym(sym)
+
+    # 3. File path match
     for path in storage.symbols.all_file_paths():
-        if q in path.lower() and path not in seen:
-            try:
-                rel = str(Path(path).resolve().relative_to(root))
-            except ValueError:
-                rel = path
-            results.append({"kind": "file", "path": rel})
         if len(results) >= limit:
             break
+        rel = _rel(path)
+        if rel in seen_files:
+            continue
+        path_lower = rel.lower()
+        if all(t in path_lower for t in tokens) or q in path_lower:
+            seen_files.add(rel)
+            results.append({"kind": "file", "path": rel})
+
     return results[:limit]

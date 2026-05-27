@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import curses
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -101,6 +103,100 @@ def _parse_skills_input(raw: str, available: list[str]) -> list[str]:
     return picked
 
 
+def _checkbox_picker(items: list[str], title: str = "") -> list[str]:
+    """Arrow-key + space checkbox picker. All items pre-selected ([*]).
+
+    Controls:
+      ↑ / k    move up
+      ↓ / j    move down
+      space    toggle selection
+      a        select all
+      n        deselect all
+      enter    confirm
+      q / esc  confirm with current selection
+
+    Falls back to plain text prompt when stdout is not a tty
+    (e.g. piped / non-interactive).
+    """
+    if not items:
+        return []
+
+    # Non-interactive fallback (piped stdin / CI)
+    if not sys.stdout.isatty() or not sys.stdin.isatty():
+        return list(items)
+
+    selected = [True] * len(items)
+    cursor = 0
+
+    def _draw(stdscr: "curses.window") -> None:
+        stdscr.clear()
+        h, w = stdscr.getmaxyx()
+
+        if title:
+            stdscr.addstr(0, 0, title, curses.A_BOLD)
+
+        help_line = "↑↓ move  space toggle  a all  n none  enter confirm"
+        stdscr.addstr(1, 0, help_line, curses.A_DIM)
+
+        start_row = 3
+        for i, name in enumerate(items):
+            row = start_row + i
+            if row >= h - 1:
+                break
+            marker = "[*]" if selected[i] else "[ ]"
+            line = f"  {marker} {name}"
+            attr = curses.A_REVERSE if i == cursor else curses.A_NORMAL
+            # green [*], dim [ ]
+            if selected[i]:
+                color = curses.color_pair(1) | attr
+            else:
+                color = curses.color_pair(2) | attr
+            stdscr.addstr(row, 0, line[:w - 1], color)
+
+        # status bar
+        n_sel = sum(selected)
+        status = f"  {n_sel}/{len(items)} selected"
+        try:
+            stdscr.addstr(h - 1, 0, status[:w - 1], curses.A_DIM)
+        except curses.error:
+            pass
+        stdscr.refresh()
+
+    def _run(stdscr: "curses.window") -> list[str]:
+        nonlocal cursor
+        curses.curs_set(0)
+        curses.start_color()
+        curses.use_default_colors()
+        # pair 1 = green (selected), pair 2 = dim (unselected)
+        curses.init_pair(1, curses.COLOR_GREEN, -1)
+        curses.init_pair(2, -1, -1)
+
+        while True:
+            _draw(stdscr)
+            key = stdscr.getch()
+
+            if key in (curses.KEY_UP, ord("k")):
+                cursor = (cursor - 1) % len(items)
+            elif key in (curses.KEY_DOWN, ord("j")):
+                cursor = (cursor + 1) % len(items)
+            elif key == ord(" "):
+                selected[cursor] = not selected[cursor]
+            elif key == ord("a"):
+                for i in range(len(selected)):
+                    selected[i] = True
+            elif key == ord("n"):
+                for i in range(len(selected)):
+                    selected[i] = False
+            elif key in (curses.KEY_ENTER, ord("\n"), ord("\r")):
+                break
+            elif key in (ord("q"), 27):  # q or ESC
+                break
+
+        return [name for name, on in zip(items, selected) if on]
+
+    return curses.wrapper(_run)
+
+
 def _validate_repo_path(project_root: Path, repo_path: str) -> str:
     repo_path = repo_path.strip() or "."
     target = (project_root / repo_path).resolve()
@@ -185,12 +281,20 @@ def collect_init_settings(
         selected = _parse_skills_input(skills, available)
     elif available:
         click.echo()
-        click.echo("Framework skills (MCP tools + agent prompt rules):")
-        for i, skill in enumerate(available, start=1):
-            click.echo(f"  {i}) {skill}")
-        click.echo("  Enter numbers or names separated by commas (empty = none)")
-        raw = click.prompt("Skills", default="", show_default=False)
-        selected = _parse_skills_input(raw, available)
+        click.echo(click.style("Select skills", bold=True) + click.style(
+            "  (↑↓ move  space toggle  a all  n none  enter confirm)",
+            dim=True,
+        ))
+        selected = _checkbox_picker(
+            available,
+            title="Framework skills — MCP tools + agent prompt rules",
+        )
+        # Print what was chosen (curses clears screen, restore context)
+        click.echo()
+        if selected:
+            click.echo("Skills: " + click.style(", ".join(selected), fg="green"))
+        else:
+            click.echo(click.style("No skills selected", dim=True))
 
     return InitSettings(
         project_name=project_name,

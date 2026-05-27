@@ -191,18 +191,41 @@ class ReactSkill(Skill):
                             all_calls.append(call)
         return all_calls
 
-    def list_components(self) -> list[dict]:
-        return [
-            {
+    def list_components(self, limit: int = 100, with_api_calls: bool = False) -> list[dict]:
+        out = []
+        for c in self._components.values():
+            row: dict = {
                 "name": c["name"],
                 "file": c.get("file"),
                 "line": c.get("line_start"),
                 "hooks": [h.get("name") for h in c.get("hooks", [])],
-                "api_calls": len(c.get("api_calls", [])),
-                "children": c.get("jsx_children", []),
+                "api_call_count": len(c.get("api_calls", [])),
+                "child_count": len(c.get("jsx_children", [])),
             }
-            for c in self._components.values()
-        ]
+            if with_api_calls:
+                row["api_calls"] = c.get("api_calls", [])
+            out.append(row)
+            if len(out) >= limit:
+                break
+        return out
+
+    def all_api_calls(self) -> list[dict]:
+        """Return every API call across all indexed components and hooks."""
+        seen: set[str] = set()
+        results = []
+        for c in self._components.values():
+            for call in c.get("api_calls", []):
+                key = f"{c['name']}:{call.get('url')}:{call.get('line')}"
+                if key not in seen:
+                    seen.add(key)
+                    results.append({"component": c["name"], "file": c.get("file"), **call})
+        for h in self._hooks.values():
+            for call in h.get("api_calls", []):
+                key = f"{h['name']}:{call.get('url')}:{call.get('line')}"
+                if key not in seen:
+                    seen.add(key)
+                    results.append({"hook": h["name"], "file": h.get("file"), **call})
+        return results
 
     def get_project_slice(self) -> dict:
         api_urls = []

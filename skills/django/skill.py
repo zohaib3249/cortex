@@ -10,6 +10,22 @@ from core.watcher.change_event import ChangeEvent
 logger = logging.getLogger(__name__)
 
 
+class _DictProxy:
+    """Thin wrapper so persisted dicts behave like dataclass objects in skill methods."""
+
+    def __init__(self, d: dict):
+        self._d = d
+
+    def __getattr__(self, name: str):
+        try:
+            return self._d[name]
+        except KeyError:
+            raise AttributeError(name)
+
+    def __repr__(self):
+        return f"_DictProxy({self._d!r})"
+
+
 class DjangoSkill(Skill):
     name = "django"
     version = "0.2.0"
@@ -56,6 +72,16 @@ class DjangoSkill(Skill):
         if not data:
             return
         self._api_chains = data.get("api_chains", [])
+        # Restore in-memory indexes from persisted dicts so tools work without reindex
+        for name, m in data.get("models", {}).items():
+            if isinstance(m, dict):
+                self._models[name] = _DictProxy(m)
+        for name, s in data.get("serializers", {}).items():
+            if isinstance(s, dict):
+                self._serializers[name] = _DictProxy(s)
+        for name, vs in data.get("viewsets", {}).items():
+            if isinstance(vs, dict):
+                self._viewsets[name] = _DictProxy(vs)
 
     def _persist(self) -> None:
         if not self._skill_store:
@@ -88,7 +114,18 @@ class DjangoSkill(Skill):
             },
         )
 
+    @staticmethod
+    def _attr(obj, name, default=None):
+        """Get attribute from dataclass or dict/proxy."""
+        if isinstance(obj, dict):
+            return obj.get(name, default)
+        return getattr(obj, name, default)
+
     def _model_dict(self, m) -> dict:
+        # m may be a dataclass or a _DictProxy / plain dict (restored from index)
+        if isinstance(m, (_DictProxy, dict)):
+            d = m._d if isinstance(m, _DictProxy) else m
+            return d  # already serialized form
         return {
             "name": m.name,
             "file": str(m.file),
@@ -103,6 +140,9 @@ class DjangoSkill(Skill):
         }
 
     def _viewset_dict(self, vs) -> dict:
+        if isinstance(vs, (_DictProxy, dict)):
+            d = vs._d if isinstance(vs, _DictProxy) else vs
+            return d
         return {
             "name": vs.name,
             "file": str(vs.file),
@@ -117,6 +157,9 @@ class DjangoSkill(Skill):
         }
 
     def _serializer_dict(self, ser) -> dict:
+        if isinstance(ser, (_DictProxy, dict)):
+            d = ser._d if isinstance(ser, _DictProxy) else ser
+            return d
         return {
             "name": ser.name,
             "file": str(ser.file),
