@@ -283,6 +283,278 @@ class SymbolRepository:
             "is_async": bool(row["is_async"]),
         }
 
+    def deep_search(
+        self,
+        query: str,
+        *,
+        kind: str | None = None,          # class|method|function|constant|file|import
+        path_filter: str | None = None,    # substring match on file path
+        language: str | None = None,       # python|javascript|typescript|dart|go|...
+        base_class: str | None = None,     # filter classes that extend this base
+        decorator: str | None = None,      # filter methods/classes with this decorator
+        has_arg: str | None = None,        # filter methods that have an arg with this name
+        returns: str | None = None,        # filter methods by return type substring
+        is_async: bool | None = None,      # filter async/sync methods
+        sort_by: str = "name",             # name|file|line|kind
+        sort_dir: str = "asc",             # asc|desc
+        page: int = 1,
+        per_page: int = 30,
+    ) -> dict:
+        """
+        Exhaustive cross-table search across classes, methods, constants, imports, files.
+
+        Returns {total, page, per_page, pages, results: [...]}
+        Each result has: kind, name, file, line, plus kind-specific extras.
+        """
+        q = (query or "").strip().lower()
+        tokens = [t for t in q.split() if t] if q else []
+        results: list[dict] = []
+        seen: set[str] = set()
+
+        def _matches_tokens(text: str) -> bool:
+            if not tokens:
+                return True
+            tl = text.lower()
+            return all(t in tl for t in tokens)
+
+        def _add(item: dict) -> None:
+            key = f"{item.get('kind')}:{item.get('file')}:{item.get('name')}:{item.get('line')}"
+            if key not in seen:
+                seen.add(key)
+                results.append(item)
+
+        def _file_ok(file_path: str | None) -> bool:
+            if not file_path:
+                return path_filter is None
+            if path_filter and path_filter.lower() not in file_path.lower():
+                return False
+            return True
+
+        # ── CLASSES ──────────────────────────────────────────────────────────
+        # is_async / has_arg / returns / decorator are method-only — skip classes when set
+        _class_blocked = (is_async is not None) or has_arg or returns
+        if kind in (None, "class") and not _class_blocked:
+            sql = (
+                "SELECT c.*, f.path AS file_path, f.language AS lang "
+                "FROM classes c JOIN files f ON f.id = c.file_id"
+            )
+            params: list = []
+            wheres: list[str] = []
+            if language:
+                wheres.append("f.language = ?")
+                params.append(language)
+            if wheres:
+                sql += " WHERE " + " AND ".join(wheres)
+
+            for row in self._db.execute(sql, params).fetchall():
+                fp = row["file_path"]
+                if not _file_ok(fp):
+                    continue
+                name = row["name"]
+                bases = json.loads(row["bases"] or "[]")
+                decorators = json.loads(row["decorators"] or "[]")
+                doc = row["docstring"] or ""
+                if base_class and not any(base_class.lower() in b.lower() for b in bases):
+                    continue
+                if decorator and not any(decorator.lower() in d.lower() for d in decorators):
+                    continue
+                text = f"{name} {doc} {fp} {' '.join(bases)} {' '.join(decorators)}"
+                if not _matches_tokens(text):
+                    continue
+                _add({
+                    "kind": "class",
+                    "name": name,
+                    "file": fp,
+                    "line": row["line_start"],
+                    "line_end": row["line_end"],
+                    "bases": bases,
+                    "decorators": decorators,
+                    "docstring": (doc[:120] + "…") if len(doc) > 120 else doc or None,
+                    "language": row["lang"],
+                })
+
+        # ── METHODS / FUNCTIONS ───────────────────────────────────────────────
+        # base_class only applies to classes — skip methods entirely when it's set
+        if kind in (None, "method", "function") and not base_class:
+            target_kind = kind  # may be None (both)
+            sql = (
+                "SELECT m.*, f.path AS file_path, f.language AS lang "
+                "FROM methods m JOIN files f ON f.id = m.file_id"
+            )
+            params = []
+            wheres = []
+            if language:
+                wheres.append("f.language = ?")
+                params.append(language)
+            if is_async is not None:
+                wheres.append("m.is_async = ?")
+                params.append(1 if is_async else 0)
+            if wheres:
+                sql += " WHERE " + " AND ".join(wheres)
+
+            for row in self._db.execute(sql, params).fetchall():
+                fp = row["file_path"]
+                if not _file_ok(fp):
+                    continue
+                name = row["name"]
+                class_name = row["class_name"] or ""
+                actual_kind = "method" if class_name else "function"
+                if target_kind and actual_kind != target_kind:
+                    continue
+                decorators = json.loads(row["decorators"] or "[]")
+                args = json.loads(row["arguments"] or "[]")
+                ret = row["returns"] or ""
+                doc = row["docstring"] or ""
+                if decorator and not any(decorator.lower() in d.lower() for d in decorators):
+                    continue
+                if returns and returns.lower() not in ret.lower():
+                    continue
+                if has_arg:
+                    arg_names = [a.get("name", "") for a in args if isinstance(a, dict)]
+                    if not any(has_arg.lower() in an.lower() for an in arg_names):
+                        continue
+                text = f"{name} {class_name} {doc} {fp} {ret} {' '.join(decorators)}"
+                text += " " + " ".join(
+                    a.get("name", "") + " " + (a.get("type") or "")
+                    for a in args if isinstance(a, dict)
+                )
+                if not _matches_tokens(text):
+                    continue
+                _add({
+                    "kind": actual_kind,
+                    "name": name,
+                    "class_name": class_name or None,
+                    "file": fp,
+                    "line": row["line_start"],
+                    "line_end": row["line_end"],
+                    "returns": ret or None,
+                    "is_async": bool(row["is_async"]),
+                    "decorators": decorators,
+                    "arguments": [
+                        {"name": a.get("name"), "type": a.get("type"), "default": a.get("default")}
+                        for a in args if isinstance(a, dict)
+                    ],
+                    "docstring": (doc[:120] + "…") if len(doc) > 120 else doc or None,
+                    "language": row["lang"],
+                })
+
+        # method-only filters — these kinds don't have decorators/args/returns/async
+        _method_only_filter = decorator or has_arg or returns or (is_async is not None)
+
+        # ── CONSTANTS ────────────────────────────────────────────────────────
+        if kind in (None, "constant") and not _method_only_filter and not base_class:
+            sql = (
+                "SELECT c.*, f.path AS file_path, f.language AS lang "
+                "FROM constants c JOIN files f ON f.id = c.file_id"
+            )
+            params = []
+            wheres = []
+            if language:
+                wheres.append("f.language = ?")
+                params.append(language)
+            if wheres:
+                sql += " WHERE " + " AND ".join(wheres)
+
+            for row in self._db.execute(sql, params).fetchall():
+                fp = row["file_path"]
+                if not _file_ok(fp):
+                    continue
+                name = row["name"]
+                val = row["value_repr"] or ""
+                if not _matches_tokens(f"{name} {val} {fp}"):
+                    continue
+                _add({
+                    "kind": "constant",
+                    "name": name,
+                    "file": fp,
+                    "line": row["line"],
+                    "value": val or None,
+                    "language": row["lang"],
+                })
+
+        # ── IMPORTS ──────────────────────────────────────────────────────────
+        if kind in (None, "import") and not _method_only_filter and not base_class:
+            sql = (
+                "SELECT i.*, f.path AS file_path, f.language AS lang "
+                "FROM imports i JOIN files f ON f.id = i.file_id"
+            )
+            params = []
+            wheres = []
+            if language:
+                wheres.append("f.language = ?")
+                params.append(language)
+            if wheres:
+                sql += " WHERE " + " AND ".join(wheres)
+
+            for row in self._db.execute(sql, params).fetchall():
+                fp = row["file_path"]
+                if not _file_ok(fp):
+                    continue
+                name = row["name"] or ""
+                module = row["source_module"] or ""
+                alias = row["alias"] or ""
+                if not _matches_tokens(f"{name} {module} {alias} {fp}"):
+                    continue
+                _add({
+                    "kind": "import",
+                    "name": name,
+                    "module": module or None,
+                    "alias": alias or None,
+                    "file": fp,
+                    "line": row["line"],
+                    "language": row["lang"],
+                })
+
+        # ── FILES ────────────────────────────────────────────────────────────
+        if kind in (None, "file") and not _method_only_filter and not base_class:
+            sql = "SELECT * FROM files"
+            params = []
+            wheres = []
+            if language:
+                wheres.append("language = ?")
+                params.append(language)
+            if wheres:
+                sql += " WHERE " + " AND ".join(wheres)
+
+            for row in self._db.execute(sql, params).fetchall():
+                fp = row["path"]
+                if not _file_ok(fp):
+                    continue
+                if not _matches_tokens(fp):
+                    continue
+                _add({
+                    "kind": "file",
+                    "name": Path(fp).name,
+                    "file": fp,
+                    "line": 0,
+                    "language": row["language"],
+                })
+
+        # ── SORT ─────────────────────────────────────────────────────────────
+        _sort_key_map = {
+            "name": lambda r: (r.get("name") or "").lower(),
+            "file": lambda r: (r.get("file") or "").lower(),
+            "line": lambda r: r.get("line") or 0,
+            "kind": lambda r: r.get("kind") or "",
+        }
+        key_fn = _sort_key_map.get(sort_by, _sort_key_map["name"])
+        results.sort(key=key_fn, reverse=(sort_dir.lower() == "desc"))
+
+        # ── PAGINATE ─────────────────────────────────────────────────────────
+        total = len(results)
+        pages = max(1, (total + per_page - 1) // per_page)
+        page = max(1, min(page, pages))
+        start = (page - 1) * per_page
+        page_results = results[start: start + per_page]
+
+        return {
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "pages": pages,
+            "results": page_results,
+        }
+
     def count_symbols(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM methods").fetchone()[0]
 

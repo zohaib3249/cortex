@@ -123,23 +123,42 @@ def _get_module_exports(storage, path: str) -> dict:
 
 
 def _find_decorated(storage, decorator: str) -> list:
-    import sqlite3
     import json
+    dec_lower = decorator.lower()
+    results = []
     try:
+        # --- methods and functions ---
         rows = storage._db.execute(
             "SELECT m.name, m.class_name, m.decorators, f.path FROM methods m"
             " JOIN files f ON f.id = m.file_id",
         ).fetchall()
-        results = []
         for row in rows:
-            decs = json.loads(row["decorators"])
-            if decorator in decs:
+            decs = json.loads(row["decorators"] or "[]")
+            if any(dec_lower in d.lower() for d in decs):
                 results.append({
+                    "kind": "method" if row["class_name"] else "function",
                     "name": row["name"],
-                    "class": row["class_name"],
+                    "class": row["class_name"] or None,
                     "file": row["path"],
                     "decorators": decs,
                 })
+
+        # --- classes (e.g. @dataclass, @router.get, @pytest.mark.*) ---
+        rows = storage._db.execute(
+            "SELECT c.name, c.decorators, f.path FROM classes c"
+            " JOIN files f ON f.id = c.file_id",
+        ).fetchall()
+        for row in rows:
+            decs = json.loads(row["decorators"] or "[]")
+            if any(dec_lower in d.lower() for d in decs):
+                results.append({
+                    "kind": "class",
+                    "name": row["name"],
+                    "class": None,
+                    "file": row["path"],
+                    "decorators": decs,
+                })
+
         return results
     except Exception as e:
         return {"error": str(e)}

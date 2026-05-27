@@ -159,6 +159,94 @@ def register_core_tools(registry: ToolRegistry, storage, graph_engine=None, skil
             handler=lambda query, limit=25: _search_codebase(storage, query, limit, root),
         ),
         ToolDefinition(
+            name="search",
+            description=(
+                "Deep search across all indexed symbols: classes, methods, functions, constants, "
+                "imports, and files. Supports full-text query, kind filter, path scope, language, "
+                "base class, decorator, argument name, return type, async flag, sort, and pagination. "
+                "Use instead of search_codebase when you need precision filters or paginated results."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": (
+                            "Free-text query matched against name, docstring, file path, "
+                            "bases, decorators, argument names. All tokens must match (AND). "
+                            "Empty string returns everything (filtered by other params)."
+                        ),
+                    },
+                    "kind": {
+                        "type": "string",
+                        "description": "Restrict result type: class | method | function | constant | import | file",
+                    },
+                    "path_filter": {
+                        "type": "string",
+                        "description": (
+                            "Substring matched against file path. "
+                            "e.g. 'orders/' restricts to the orders directory. "
+                            "e.g. 'views.py' restricts to files named views.py."
+                        ),
+                    },
+                    "language": {
+                        "type": "string",
+                        "description": "Restrict to a language: python | javascript | typescript | dart | go | ...",
+                    },
+                    "base_class": {
+                        "type": "string",
+                        "description": "Return only classes that extend/inherit this base (substring match). e.g. 'ModelViewSet'",
+                    },
+                    "decorator": {
+                        "type": "string",
+                        "description": "Return only symbols decorated with this decorator (substring match). e.g. 'shared_task' or 'login_required'",
+                    },
+                    "has_arg": {
+                        "type": "string",
+                        "description": "Return only methods/functions that have a parameter with this name (substring match). e.g. 'request' or 'user_id'",
+                    },
+                    "returns": {
+                        "type": "string",
+                        "description": "Return only methods/functions whose return type annotation contains this string. e.g. 'QuerySet' or 'Response'",
+                    },
+                    "is_async": {
+                        "type": "boolean",
+                        "description": "true = async only, false = sync only. Omit for both.",
+                    },
+                    "sort_by": {
+                        "type": "string",
+                        "description": "Sort field: name (default) | file | line | kind",
+                        "default": "name",
+                    },
+                    "sort_dir": {
+                        "type": "string",
+                        "description": "asc (default) | desc",
+                        "default": "asc",
+                    },
+                    "page": {
+                        "type": "integer",
+                        "description": "Page number (1-based, default 1)",
+                        "default": 1,
+                    },
+                    "per_page": {
+                        "type": "integer",
+                        "description": "Results per page (default 30, max 100)",
+                        "default": 30,
+                    },
+                },
+            },
+            handler=lambda query="", kind=None, path_filter=None, language=None,
+                           base_class=None, decorator=None, has_arg=None, returns=None,
+                           is_async=None, sort_by="name", sort_dir="asc",
+                           page=1, per_page=30: _deep_search(
+                storage, root,
+                query=query, kind=kind, path_filter=path_filter, language=language,
+                base_class=base_class, decorator=decorator, has_arg=has_arg, returns=returns,
+                is_async=is_async, sort_by=sort_by, sort_dir=sort_dir,
+                page=page, per_page=min(per_page, 100),
+            ),
+        ),
+        ToolDefinition(
             name="get_code_issues",
             description=(
                 "Return lint, type, import, and syntax issues for a file or the project. "
@@ -359,25 +447,61 @@ def _trace_calls(storage, graph_engine, name: str, file: str | None, depth: int)
 
 def _find_dependencies(storage, graph_engine, path: str) -> dict:
     resolved = _resolve_file_path(storage, path)
-    out = {"file": resolved, "imports": [], "dependents": []}
+    out: dict = {"file": resolved, "imports": [], "dependents": []}
+
+    # ── imports from metadata DB (always available) ──────────────────────────
     meta = storage.symbols.get_file_metadata(resolved)
     if meta:
-        out["imports"] = [
-            (i.get("source_module") or i.get("name")) if isinstance(i, dict) else i
-            for i in meta.get("imports", [])
-        ]
+        seen_mods: set[str] = set()
+        imports_list = []
+        for i in meta.get("imports", []):
+            mod = (i.get("source_module") or i.get("name")) if isinstance(i, dict) else i
+            name = i.get("name") if isinstance(i, dict) else i
+            alias = i.get("alias") if isinstance(i, dict) else None
+            line = i.get("line") if isinstance(i, dict) else None
+            if mod and mod not in seen_mods:
+                seen_mods.add(mod)
+                entry: dict = {"module": mod}
+                if name and name != mod:
+                    entry["name"] = name
+                if alias:
+                    entry["alias"] = alias
+                if line:
+                    entry["line"] = line
+                imports_list.append(entry)
+        out["imports"] = imports_list
+
+    # ── dependents: graph engine if available, else DB-based fallback ────────
     if graph_engine:
         from core.graph.graph_models import EdgeType
         file_id = f"file:{resolved}"
-        out["imports_graph"] = [
-            {"module": e.to_id.replace("module:", ""), "type": e.type.value}
-            for e in graph_engine._storage.all_edges()
-            if e.from_id == file_id and e.type == EdgeType.IMPORTS
-        ]
         out["dependents"] = [
             d.replace("file:", "")
             for d in graph_engine.dependency.get_dependents(resolved)
         ]
+    else:
+        # Fallback: scan imports table for other files that import from this module.
+        # Derive the module name from the file path (e.g. core/integrations/installer.py
+        # → core.integrations.installer).
+        try:
+            mod_name = resolved.replace("/", ".").replace("\\", ".").removesuffix(".py")
+            # strip leading path segments until we hit a known package root
+            parts = mod_name.split(".")
+            dependents: list[str] = []
+            rows = storage.symbols._db.execute(
+                "SELECT DISTINCT f.path FROM imports i"
+                " JOIN files f ON f.id = i.file_id"
+                " WHERE i.source_module LIKE ?",
+                (f"%{parts[-1]}%",),
+            ).fetchall()
+            for row in rows:
+                dep_path = row["path"] if hasattr(row, "__getitem__") else row[0]
+                if dep_path != resolved:
+                    dependents.append(dep_path)
+            out["dependents"] = sorted(dependents)
+        except Exception:
+            pass  # graph not available and DB fallback failed — return empty list
+
     return out
 
 
@@ -561,25 +685,24 @@ def _search_codebase(storage, query: str, limit: int, root: Path) -> list[dict]:
     for sym in storage.symbols.find_symbol(query):
         _add_sym(sym)
 
-    # 2. Per-token symbol name match (multi-word query)
-    if tokens and len(results) < limit:
-        all_syms = storage.symbols.find_symbol("")  # all symbols - may be slow on huge repos
-        if not all_syms:
-            # fallback: search each token individually
-            for token in tokens:
-                if len(results) >= limit:
-                    break
-                for sym in storage.symbols.find_symbol(token):
-                    _add_sym(sym)
-        else:
-            for sym in all_syms:
-                if len(results) >= limit:
-                    break
-                name = (sym.get("name") or "").lower()
-                doc = (sym.get("docstring") or "").lower()
-                file_p = (sym.get("file") or "").lower()
-                if all(t in name or t in doc or t in file_p for t in tokens):
-                    _add_sym(sym)
+    # 2. Multi-token substring match via deep_search (name, docstring, file path)
+    if len(results) < limit:
+        ds = storage.symbols.deep_search(
+            query,
+            per_page=limit - len(results),
+            sort_by="name",
+        )
+        for sym in ds.get("results", []):
+            _add_sym({
+                "name": sym.get("name"),
+                "type": sym.get("kind"),
+                "file": sym.get("file"),
+                "line_start": sym.get("line"),
+                "line_end": sym.get("line_end"),
+                "returns": sym.get("returns"),
+                "docstring": sym.get("docstring"),
+                "is_async": sym.get("is_async"),
+            })
 
     # 3. File path match
     for path in storage.symbols.all_file_paths():
@@ -594,3 +717,54 @@ def _search_codebase(storage, query: str, limit: int, root: Path) -> list[dict]:
             results.append({"kind": "file", "path": rel})
 
     return results[:limit]
+
+
+def _deep_search(
+    storage,
+    root: Path,
+    *,
+    query: str = "",
+    kind: str | None = None,
+    path_filter: str | None = None,
+    language: str | None = None,
+    base_class: str | None = None,
+    decorator: str | None = None,
+    has_arg: str | None = None,
+    returns: str | None = None,
+    is_async: bool | None = None,
+    sort_by: str = "name",
+    sort_dir: str = "asc",
+    page: int = 1,
+    per_page: int = 30,
+) -> dict:
+    """MCP handler: delegate to SymbolRepository.deep_search, relativize paths."""
+    raw = storage.symbols.deep_search(
+        query,
+        kind=kind,
+        path_filter=path_filter,
+        language=language,
+        base_class=base_class,
+        decorator=decorator,
+        has_arg=has_arg,
+        returns=returns,
+        is_async=is_async,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        page=page,
+        per_page=per_page,
+    )
+
+    # Relativize file paths for readability
+    def _rel(p: str | None) -> str | None:
+        if not p:
+            return p
+        try:
+            return str(Path(p).resolve().relative_to(root))
+        except ValueError:
+            return p
+
+    for r in raw.get("results", []):
+        if "file" in r and r["file"]:
+            r["file"] = _rel(r["file"])
+
+    return raw

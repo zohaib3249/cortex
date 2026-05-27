@@ -8,6 +8,28 @@ All Cortex tool responses are **token-compact**: no pretty-printed JSON, collaps
 
 ---
 
+## Tool priority order — ALWAYS follow this
+
+For every action, pick the **highest tool** in this list that can answer the question. Only go lower if the tier above returns nothing or genuinely cannot help.
+
+| Priority | Action | First choice | Fallback only if first returns nothing |
+|----------|--------|-------------|----------------------------------------|
+| **1st** | Understand a file | `get_file_metadata` → `get_code(symbol=…)` | `Read` with tight line range |
+| **1st** | Find a symbol / class / function | `find_symbol` | `search_codebase` → `Bash: grep` |
+| **1st** | Search the codebase | `search_codebase` | `search` (deep filter) → `Bash: grep` |
+| **1st** | Understand project structure | `get_repo_overview` | `Bash: ls` |
+| **1st** | Check callers / blast radius | `find_symbol_usages` | `search_codebase("SymbolName")` |
+| **1st** | Lint / type issues after edit | `get_code_issues` | Never skip — no fallback |
+| **1st** | Trace a request end-to-end | `trace_request_flow` / `trace_symbol_calls` | `Read` the handler file |
+| **2nd** | Check for duplicate symbols | `find_symbol` + `search_codebase` | Required — no skipping |
+| **2nd** | Understand cross-file wiring | `find_dependencies` + `get_graph_neighbors` | `Read` import block only |
+
+**When a Cortex tool returns empty for a known symbol:** say the index may be behind, suggest `cortex reindex` — do NOT silently fall back to grep without saying so.
+
+**`get_code_issues` has no fallback.** It is required after every substantive edit, no matter how small the change looks.
+
+---
+
 ## Discovery ladder (required path for new work)
 
 On a **new user request**, move **down the ladder one level at a time**. Do not paste whole files from disk — use MCP at each step.

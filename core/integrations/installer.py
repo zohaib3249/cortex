@@ -34,16 +34,24 @@ def _load_rules_body() -> str:
     return (_templates_dir() / "AGENT_RULES.md").read_text(encoding="utf-8")
 
 
-def _mcp_stdio_config(command: str, args: list[str], cwd: Path) -> dict:
+def _mcp_stdio_config(command: str, args: list[str], cwd: Path, *, pythonpath: str | None = None) -> dict:
+    env: dict[str, str] = {"CORTEX_DASHBOARD": "1"}
+    if pythonpath:
+        # Dev mode only: keep the source tree importable when agentcortex is
+        # uninstalled or the entry-point script has been removed.
+        env["PYTHONPATH"] = pythonpath
     return {
         "command": command,
         "args": args,
         "cwd": str(cwd),
         "transport": "stdio",
-        "env": {
-            "CORTEX_DASHBOARD": "1",
-        },
+        "env": env,
     }
+
+
+def _is_cortex_source_root(path: Path) -> bool:
+    """True when path is the cortex development repo (not a user project)."""
+    return (path / "cortex" / "cli.py").exists() and (path / "pyproject.toml").exists()
 
 
 def _cortex_script_in_dir(directory: Path) -> Path | None:
@@ -55,39 +63,91 @@ def _cortex_script_in_dir(directory: Path) -> Path | None:
     return None
 
 
+def _find_venv_python(root: Path) -> Path | None:
+    """Return absolute path to the Python binary inside the project venv.
+
+    Returns the symlink path (not resolved) so the venv's pyvenv.cfg activates
+    the correct sys.path when spawned by Cursor / Claude Code.
+
+    Search order:
+      1. <root>/.venv  and  <root>/venv          (standard location)
+      2. <root>/*/.venv and  <root>/*/venv        (one level deep, e.g. ecom-be/.venv)
+         — only if that venv has cortex installed
+    """
+    bin_dir = "Scripts" if sys.platform == "win32" else "bin"
+    py_names = ("python.exe", "python") if sys.platform == "win32" else ("python3", "python")
+
+    def _python_in(venv_bin: Path) -> Path | None:
+        for name in py_names:
+            candidate = (venv_bin / name).absolute()
+            if candidate.exists():
+                return candidate
+        return None
+
+    def _has_cortex(venv_bin: Path) -> bool:
+        """Check that cortex is importable from this venv (wheel or editable)."""
+        site_pkgs = list((venv_bin.parent / "lib").glob("python*/site-packages"))
+        return any((sp / "cortex").is_dir() for sp in site_pkgs)
+
+    # 1) Root-level venv
+    for venv_name in (".venv", "venv"):
+        py = _python_in(root / venv_name / bin_dir)
+        if py:
+            return py
+
+    # 2) One-level-deep venv that contains cortex (e.g. ecom-be/.venv)
+    for sub in sorted(root.iterdir()):
+        if not sub.is_dir():
+            continue
+        for venv_name in (".venv", "venv"):
+            venv_bin = sub / venv_name / bin_dir
+            py = _python_in(venv_bin)
+            if py and _has_cortex(venv_bin):
+                return py
+
+    return None
+
+
 def build_cortex_mcp_server(
     project_root: Path,
     *,
     include_config_rev: bool = False,
 ) -> dict:
-    """MCP config Cursor can spawn without shell PATH (PyPI wheel or local .venv)."""
+    """MCP config that survives reinstalls, editable installs, and venv rebuilds.
+
+    Strategy: always use `python -m cortex serve` with an absolute Python path.
+    The Python binary is stable across pip installs/uninstalls; the `cortex`
+    entry-point script is a thin wrapper that disappears on uninstall (ENOENT).
+
+    Resolution order:
+      1. Project venv Python   (.venv/bin/python3 or venv/bin/python3)
+         — keeps the symlink so pyvenv.cfg activates the venv sys.path
+      2. Currently running Python (sys.executable — the one that ran `cortex add`)
+      3. `python3` / `python` on PATH (last resort)
+    """
     root = project_root.resolve()
-    bin_dir = "Scripts" if sys.platform == "win32" else "bin"
 
-    # 1) Project virtualenv (pip install / pip install -e . in this repo)
-    for venv_name in (".venv", "venv"):
-        scripts = root / venv_name / bin_dir
-        script = _cortex_script_in_dir(scripts)
-        if script:
-            block = _mcp_stdio_config(str(script), ["serve"], root)
-            break
-    else:
-        block = None
+    # 1) Project venv Python — most reliable, survives pip install -e . cycles
+    python = _find_venv_python(root)
 
-    if block is None:
-        running = _cortex_script_in_dir(Path(sys.executable).resolve().parent)
-        if running:
-            block = _mcp_stdio_config(str(running), ["serve"], root)
-        else:
-            on_path = shutil.which("cortex")
-            if on_path:
-                block = _mcp_stdio_config(on_path, ["serve"], root)
-            else:
-                block = _mcp_stdio_config(
-                    str(Path(sys.executable).resolve()),
-                    ["-m", "cortex", "serve"],
-                    root,
-                )
+    # 2) Python that is currently running cortex (already in a venv or global)
+    if python is None:
+        python = Path(sys.executable).resolve()
+
+    # 3) PATH fallback
+    if python is None or not python.exists():
+        for name in ("python3", "python"):
+            found = shutil.which(name)
+            if found:
+                python = Path(found)
+                break
+
+    # Dev mode: cortex source is the project root — add PYTHONPATH so the module
+    # is importable even when agentcortex is uninstalled (entry-point script gone).
+    # User mode: cortex is a wheel in the project venv — pyvenv.cfg handles sys.path,
+    # no PYTHONPATH needed (and we must not point it at the wrong tree).
+    pythonpath = str(root) if _is_cortex_source_root(root) else None
+    block = _mcp_stdio_config(str(python), ["-m", "cortex", "serve"], root, pythonpath=pythonpath)
 
     env = dict(block.get("env", {}))
     # Do not put changing values in mcp.json — Cursor disables MCP when the file changes.
@@ -204,6 +264,42 @@ def _upsert_marked_block(existing: str, new_block: str) -> str:
     return existing.rstrip() + sep + new_block + "\n"
 
 
+def _write_settings(project_root: Path, agent: AgentIntegration) -> list[str]:
+    """Write / merge .claude/settings.json to pre-allow all mcp__cortex__* tools.
+
+    Only applies to the claude agent — Cursor uses its own permission model.
+    Merges with any existing settings so nothing already there is lost.
+    """
+    if agent.id != "claude":
+        return []
+
+    settings_path = project_root / ".claude" / "settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Load existing settings (may not exist yet)
+    if settings_path.exists():
+        try:
+            data: dict = json.loads(settings_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            data = {}
+    else:
+        data = {}
+
+    permissions: dict = data.setdefault("permissions", {})
+    allow: list = permissions.setdefault("allow", [])
+
+    # Entries we want to ensure are present
+    wanted = [
+        "mcp__cortex__*",   # all cortex MCP tools — no more per-call prompts
+    ]
+    for entry in wanted:
+        if entry not in allow:
+            allow.append(entry)
+
+    settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return [str(settings_path.relative_to(project_root))]
+
+
 def _write_rules(project_root: Path, agent: AgentIntegration) -> list[str]:
     if agent.rules_file is None:
         return []
@@ -260,6 +356,7 @@ def install_agent(project_root: Path, agent_id: str) -> InstallResult:
         from .rules_sync import sync_rules_for_agent
 
         files.extend(_write_mcp(project_root, agent))
+        files.extend(_write_settings(project_root, agent))
         files.extend(sync_rules_for_agent(project_root, agent_id))
     except OSError as e:
         return InstallResult(agent_id, False, str(e))
