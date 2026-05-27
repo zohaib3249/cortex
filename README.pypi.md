@@ -87,6 +87,7 @@ Full docs, source code, and contributing guidelines:
 
 - [Getting started](https://github.com/zohaib3249/cortex/blob/master/docs/getting-started.md)
 - [Editor integrations](https://github.com/zohaib3249/cortex/tree/master/integrations)
+- [Changelog](https://github.com/zohaib3249/cortex/blob/master/CHANGELOG.md) — release notes for every version
 
 ---
 

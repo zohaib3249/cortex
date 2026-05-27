@@ -160,12 +160,52 @@ jobs:
           packages-dir: dist/
           print-hash: true
 
+      - name: Extract release notes from CHANGELOG
+        id: notes
+        run: |
+          set -euo pipefail
+          NEW="${{ steps.version.outputs.new }}"
+          OUT="$RUNNER_TEMP/release_notes.md"
+
+          # Try to pull the `## [X.Y.Z]` block first, then fall back to `## [Unreleased]`.
+          # awk prints lines after the matching header until the next `## [` header.
+          extract() {
+            awk -v want="$1" '
+              /^## \[/ {
+                if (in_block) exit
+                # Match either "## [X.Y.Z]" or "## [X.Y.Z] — date"
+                if ($0 ~ "^## \\[" want "\\](\\b| |$|\\])") { in_block = 1; next }
+              }
+              in_block { print }
+            ' CHANGELOG.md
+          }
+
+          BODY="$(extract "$NEW" || true)"
+          if [ -z "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
+            echo "No '## [$NEW]' section — falling back to '## [Unreleased]'"
+            BODY="$(extract "Unreleased" || true)"
+          fi
+          if [ -z "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
+            BODY="Release v${NEW}. See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/master/CHANGELOG.md) for details."
+          fi
+
+          {
+            printf '%s\n\n' "$BODY"
+            printf -- '---\n\n'
+            printf 'Full diff: https://github.com/%s/compare/v%s...v%s\n' \
+              "${{ github.repository }}" "${{ steps.current.outputs.version }}" "$NEW"
+          } > "$OUT"
+
+          echo "body_file=$OUT" >> "$GITHUB_OUTPUT"
+          echo "--- Release notes preview ---"
+          cat "$OUT"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.new }}
           name: v${{ steps.version.outputs.new }}
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.body_file }}
           files: dist/*
 
       # ── Rollback on any failure after tag was pushed ──────────────────────

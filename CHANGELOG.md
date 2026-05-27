@@ -35,3 +35,13 @@ All notable changes to this project are documented here.
 
 - Project renamed from `cortex-ai` to `agentcortex`.
 - README and metadata cleanup.
+
+## [0.0.1] — initial
+
+- First public release on PyPI.
+
+<!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/zohaib3249/cortex/compare/v0.0.2...v0.0.3
+[0.0.2]: https://github.com/zohaib3249/cortex/compare/v0.0.1...v0.0.2
+[0.0.1]: https://github.com/zohaib3249/cortex/releases/tag/v0.0.1
