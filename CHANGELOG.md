@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [1.0.1] — 2026-05-28
+
 ### Added — Instant MCP startup + readiness reporting
 
 - **`cortex serve` answers MCP `initialize` in under 1 second** even on large repos. Previously skill loading + graph hydration ran sequentially before `serve_stdio()` was called, so MCP clients (Cursor, Claude Code) hit their 30 s `initialize` timeout on first connection to projects with many skills.
@@ -188,7 +192,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/zohaib3249/cortex/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/zohaib3249/cortex/compare/v0.0.9...v1.0.0
 [0.0.9]: https://github.com/zohaib3249/cortex/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/zohaib3249/cortex/compare/v0.0.7...v0.0.8
