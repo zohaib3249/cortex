@@ -42,3 +42,7 @@ class Cluster:
     last_updated: float = 0.0
     member_count: int = 0
     members: list[ClusterMember] = field(default_factory=list)
+    # v3 hierarchy:
+    parent_id: int | None = None      # FK to clusters.id; None = root
+    level: str = "feature"            # 'project' | 'app' | 'feature'
+    kind: str | None = None           # e.g. 'url_flow' | 'viewset' | 'celery_task'

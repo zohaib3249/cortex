@@ -1310,6 +1310,14 @@ def serve(config, with_http):
 
         storage = StorageManager(cfg.storage)
         await storage.initialize()
+        # Schema v3 stores skill data in SQLite. Remove leftover JSON.
+        try:
+            from core.storage.skill_index import purge_legacy_json
+            purge_legacy_json(cfg.project_root)
+        except Exception as e:
+            logging.getLogger(__name__).warning(
+                "legacy skill_index cleanup failed: %s", e
+            )
         graph = GraphEngine(cfg.storage)
         graph.initialize()
         core = LoaderCore(cfg, storage, graph)

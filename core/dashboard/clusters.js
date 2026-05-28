@@ -11,10 +11,14 @@
  */
 (function () {
   const state = {
-    clusters: [],          // last fetched list
+    tree: null,            // last fetched hierarchical tree root
+    orphans: [],           // clusters whose parent_id didn't resolve
     selectedId: null,
     typeFilter: '',
+    frameworkFilter: '',
     search: '',
+    collapsed: new Set(),  // node ids currently collapsed (kept across reloads)
+    knownFrameworks: [],   // frameworks observed in the last loaded tree
   };
 
   function esc(s) {
@@ -34,48 +38,165 @@
     return `${Math.floor(secs / 86400)}d ago`;
   }
 
-  function applyClientFilter(clusters) {
+  // Single hierarchical view: project (parent) → app → feature.
+  // Renamed from the old flat-list renderer; alias kept so existing
+  // call sites still work.
+  function renderList() { renderTree(); }
+
+  // ── tree rendering ────────────────────────────────────────────────
+  // Recursive: builds a <div class="ctree-node"> per cluster with a
+  // header row + a children container. Caret toggle is delegated.
+
+  function filterTree(node) {
+    // Filters honor type, framework, AND the search box. A node is
+    // kept if it matches OR any descendant matches; that way ancestor
+    // app/project rows stay visible when you search inside.
     const q = state.search.trim().toLowerCase();
-    if (!q) return clusters;
-    return clusters.filter((c) =>
-      c.name.toLowerCase().includes(q) ||
-      (c.entry_point || '').toLowerCase().includes(q)
-    );
+    const tf = state.typeFilter;
+    const ff = state.frameworkFilter;
+    const anyFilter = !!(q || tf || ff);
+
+    function matchSelf(n) {
+      if (!n) return false;
+      // Type filter applies to features only (apps/project have no type yet).
+      if (tf && n.level === 'feature' && n.type !== tf && n.kind !== tf) return false;
+      // Framework filter applies to features. Apps don't carry framework
+      // metadata today, so we keep them visible and let descendant match
+      // promote the row.
+      if (ff && n.level === 'feature' && (n.framework || '') !== ff) return false;
+      if (!q) return true;
+      const hay = (n.name + ' ' + (n.entry_point || '')).toLowerCase();
+      return hay.includes(q);
+    }
+    function walk(n) {
+      if (!n) return null;
+      const kids = (n.children || []).map(walk).filter(Boolean);
+      const selfMatch = matchSelf(n);
+      // Project / app rows: keep when ANY descendant matches, OR when no
+      // filter is active at all.
+      if (n.level !== 'feature' && (kids.length || !anyFilter)) {
+        return { ...n, children: kids };
+      }
+      if (selfMatch) return { ...n, children: kids };
+      if (kids.length) return { ...n, children: kids };
+      return null;
+    }
+    return walk(node);
   }
 
-  function renderList() {
-    const root = document.getElementById('clusters-list');
-    if (!root) return;
-    const empty = document.getElementById('clusters-empty');
-    const filtered = applyClientFilter(state.clusters);
-    document.getElementById('clusters-stat').textContent =
-      `${filtered.length}/${state.clusters.length} clusters`;
+  function collectFrameworks(node, into) {
+    if (!node) return;
+    if (node.framework) into.add(node.framework);
+    for (const ch of (node.children || [])) collectFrameworks(ch, into);
+  }
 
-    if (!state.clusters.length) {
+  function renderFrameworkChips() {
+    const root = document.getElementById('clusters-framework-chips');
+    if (!root) return;
+    const present = new Set();
+    collectFrameworks(state.tree, present);
+    (state.orphans || []).forEach((o) => o.framework && present.add(o.framework));
+    state.knownFrameworks = [...present].sort();
+    // Rebuild: keep the "All frameworks" anchor, replace the rest.
+    root.querySelectorAll('.cluster-chip[data-framework]:not([data-framework=""])').forEach((b) => b.remove());
+    for (const fw of state.knownFrameworks) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cluster-chip' + (state.frameworkFilter === fw ? ' active' : '');
+      btn.dataset.framework = fw;
+      btn.textContent = fw;
+      root.appendChild(btn);
+    }
+    // Reset the active state of the "All" chip when needed.
+    const allChip = root.querySelector('.cluster-chip[data-framework=""]');
+    if (allChip) allChip.classList.toggle('active', !state.frameworkFilter);
+  }
+
+  function countLeaves(node) {
+    if (!node) return 0;
+    if (!node.children || !node.children.length) return node.level === 'feature' ? 1 : 0;
+    let n = node.level === 'feature' ? 1 : 0;
+    for (const ch of node.children) n += countLeaves(ch);
+    return n;
+  }
+
+  function renderTreeNode(node, depth) {
+    const isLeaf = !node.children || node.children.length === 0;
+    const collapsed = state.collapsed.has(node.id);
+    const wrap = document.createElement('div');
+    wrap.className = 'ctree-node' + (isLeaf ? ' leaf' : '') + (collapsed ? ' collapsed' : '');
+    wrap.dataset.id = String(node.id);
+
+    const row = document.createElement('div');
+    row.className = 'ctree-row' + (isLeaf ? '' : ' parent') + (node.id === state.selectedId ? ' active' : '');
+    const dotClass = node.kind || node.type || 'feature';
+    const leafCount = countLeaves(node);
+    const subCount = !isLeaf
+      ? `<span class="ctree-count">${leafCount}</span>`
+      : `<span class="ctree-count">${node.member_count || 0}</span>`;
+    const caretChar = isLeaf ? '' : (collapsed ? '▸' : '▾');
+    row.innerHTML =
+      `<span class="ctree-caret">${caretChar}</span>` +
+      `<span class="ctree-dot ${esc(dotClass)}"></span>` +
+      `<span class="ctree-name" title="${esc(node.name)}">${esc(node.name)}</span>` +
+      subCount;
+    row.addEventListener('click', () => {
+      // Parent row: clicking anywhere toggles expand/collapse AND
+      // selects the cluster so its detail loads on the right.
+      if (!isLeaf) {
+        if (collapsed) state.collapsed.delete(node.id);
+        else state.collapsed.add(node.id);
+      }
+      selectCluster(node.id);
+    });
+    wrap.appendChild(row);
+
+    if (!isLeaf) {
+      const childWrap = document.createElement('div');
+      childWrap.className = 'ctree-children';
+      for (const ch of node.children) {
+        childWrap.appendChild(renderTreeNode(ch, depth + 1));
+      }
+      wrap.appendChild(childWrap);
+    }
+    return wrap;
+  }
+
+  function renderTree() {
+    const treeRoot = document.getElementById('clusters-tree');
+    const empty = document.getElementById('clusters-empty');
+    if (!treeRoot) return;
+    const scrollTop = treeRoot.parentElement?.scrollTop || 0;
+
+    treeRoot.innerHTML = '';
+
+    if (!state.tree && !state.orphans.length) {
       if (empty) empty.style.display = '';
-      root.querySelectorAll('.cluster-row').forEach((r) => r.remove());
+      document.getElementById('clusters-stat').textContent = '0 clusters';
       return;
     }
     if (empty) empty.style.display = 'none';
 
-    // Re-render rows (cheap; clusters max ~500). Preserve scroll.
-    const scrollTop = root.scrollTop;
-    root.querySelectorAll('.cluster-row').forEach((r) => r.remove());
-    for (const c of filtered) {
-      const row = document.createElement('div');
-      row.className = 'cluster-row' + (c.id === state.selectedId ? ' active' : '');
-      row.dataset.id = String(c.id);
-      const fw = c.framework ? `<span class="framework-badge">${esc(c.framework)}</span>` : '';
-      row.innerHTML =
-        `<div class="row1">` +
-          `<span class="dot ${esc(c.type)}"></span>` +
-          `<span class="cname" title="${esc(c.name)}">${esc(c.name)}</span>` +
-        `</div>` +
-        `<div class="cmeta">${fw}<span>${c.member_count} members</span><span>${relTime(c.last_updated)}</span></div>`;
-      row.addEventListener('click', () => selectCluster(c.id));
-      root.appendChild(row);
+    const filtered = state.tree ? filterTree(state.tree) : null;
+    const totalLeaves = state.tree ? countLeaves(state.tree) : 0;
+    const shownLeaves = filtered ? countLeaves(filtered) : 0;
+
+    if (filtered) treeRoot.appendChild(renderTreeNode(filtered, 0));
+
+    if (state.orphans.length) {
+      const label = document.createElement('div');
+      label.className = 'ctree-section-label';
+      label.textContent = `Unparented (${state.orphans.length})`;
+      treeRoot.appendChild(label);
+      for (const o of state.orphans) {
+        // Single-row leaves; reuse renderTreeNode so styling stays consistent.
+        treeRoot.appendChild(renderTreeNode({ ...o, children: [] }, 0));
+      }
     }
-    root.scrollTop = scrollTop;
+
+    document.getElementById('clusters-stat').textContent =
+      `${shownLeaves}/${totalLeaves} features`;
+    if (treeRoot.parentElement) treeRoot.parentElement.scrollTop = scrollTop;
   }
 
   async function selectCluster(id) {
@@ -120,13 +241,31 @@
 
   async function loadClusters() {
     try {
-      const params = new URLSearchParams();
-      if (state.typeFilter) params.set('type', state.typeFilter);
-      const data = await (await fetch(`/api/clusters?${params.toString()}`)).json();
-      state.clusters = data.clusters || [];
-      renderList();
-      // Keep selection if still present.
-      if (state.selectedId && !state.clusters.some((c) => c.id === state.selectedId)) {
+      const treeData = await (await fetch('/api/clusters/tree')).json();
+      const firstLoad = state.tree === null;
+      state.tree = treeData.tree || null;
+      state.orphans = treeData.orphans || [];
+      // Default-collapse every non-project parent on the FIRST paint so
+      // the user sees a clean app list instead of every feature inlined.
+      // Subsequent reloads (live updates, manual refresh) keep whatever
+      // the user has already toggled.
+      if (firstLoad && state.tree) {
+        const collapseAppsOnly = (n) => {
+          if (!n) return;
+          if (n.level === 'app' && (n.children || []).length) {
+            state.collapsed.add(n.id);
+          }
+          for (const ch of (n.children || [])) collapseAppsOnly(ch);
+        };
+        collapseAppsOnly(state.tree);
+      }
+      renderFrameworkChips();
+      renderTree();
+      // Drop selection if the chosen cluster no longer exists.
+      const idStillExists =
+        treeContainsId(state.tree, state.selectedId) ||
+        state.orphans.some((o) => o.id === state.selectedId);
+      if (state.selectedId && !idStillExists) {
         state.selectedId = null;
         const detail = document.getElementById('cluster-detail');
         if (detail) detail.innerHTML = '<div class="cluster-detail-empty">Select a cluster on the left.</div>';
@@ -135,18 +274,47 @@
   }
   window.loadClusters = loadClusters;
 
+  function treeContainsId(node, id) {
+    if (!node || id == null) return false;
+    if (node.id === id) return true;
+    return (node.children || []).some((ch) => treeContainsId(ch, id));
+  }
+
   // ── filter chips + search + rebuild button ─────────────────────────
   document.getElementById('clusters-type-chips')?.addEventListener('click', (e) => {
     const btn = e.target.closest('.cluster-chip');
     if (!btn) return;
-    document.querySelectorAll('.cluster-chip').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('#clusters-type-chips .cluster-chip').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.typeFilter = btn.dataset.type || '';
-    loadClusters();
+    renderTree();
+  });
+  document.getElementById('clusters-framework-chips')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.cluster-chip');
+    if (!btn) return;
+    document.querySelectorAll('#clusters-framework-chips .cluster-chip').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.frameworkFilter = btn.dataset.framework || '';
+    renderTree();
   });
   document.getElementById('clusters-search')?.addEventListener('input', (e) => {
     state.search = e.target.value;
-    renderList();
+    renderTree();
+  });
+  document.getElementById('clusters-expand-all')?.addEventListener('click', () => {
+    state.collapsed.clear();
+    renderTree();
+  });
+  document.getElementById('clusters-collapse-all')?.addEventListener('click', () => {
+    // Collapse every parent in the tree (project + every app); leaves
+    // get no entry so they keep their default behavior.
+    const collapseParents = (n) => {
+      if (!n) return;
+      if ((n.children || []).length) state.collapsed.add(n.id);
+      for (const ch of (n.children || [])) collapseParents(ch);
+    };
+    collapseParents(state.tree);
+    renderTree();
   });
   document.getElementById('clusters-refresh')?.addEventListener('click', () => loadClusters());
   document.getElementById('clusters-rebuild')?.addEventListener('click', async () => {
@@ -174,12 +342,18 @@
       // Pulse the affected row; lazy-reload the list to refresh counters.
       const id = ev.data?.id;
       if (id != null) {
+        // Match the row whichever view is current.
         const row = document.querySelector(`.cluster-row[data-id="${id}"]`);
         if (row) {
           row.classList.remove('pulse');
-          // force reflow so the animation restarts even on repeat events
           void row.offsetWidth;
           row.classList.add('pulse');
+        }
+        const tNode = document.querySelector(`.ctree-node[data-id="${id}"]`);
+        if (tNode) {
+          tNode.classList.remove('row-pulse');
+          void tNode.offsetWidth;
+          tNode.classList.add('row-pulse');
         }
         if (state.selectedId === id) selectCluster(id);
       }

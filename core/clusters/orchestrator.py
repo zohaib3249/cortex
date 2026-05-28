@@ -24,6 +24,7 @@ from core.clusters.clusterers.execution_clusterer import ExecutionClusterer
 from core.clusters.clusterers.pattern_clusterer import PatternClusterer
 from core.clusters.clusterers.change_clusterer import ChangeClusterer
 from core.clusters.events import CLUSTERS_REBUILT, CLUSTER_UPDATED
+from core.clusters.hierarchy_builder import HierarchyBuilder
 from core.http.event_bus import get_bus
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,26 @@ class ClusterOrchestrator:
                 str(repo_path),
                 since_days=cfg.git_history_days,
             ))
+        # Skill-contributed seeders — Django adds viewset/apiview/model_usage,
+        # Celery adds task. Core never imports these directly; the skill
+        # opts in via Skill.get_cluster_seeders().
+        if self._skill_loader is not None:
+            registry = getattr(self._skill_loader, "registry", None)
+            if registry is not None:
+                try:
+                    skills = list(registry.all())
+                except Exception:
+                    skills = []
+                for skill in skills:
+                    fn = getattr(skill, "get_cluster_seeders", None)
+                    if not callable(fn):
+                        continue
+                    try:
+                        for clusterer in fn(self._storage, self._graph) or []:
+                            out.append(clusterer)
+                    except Exception as e:
+                        name = getattr(skill, "name", skill.__class__.__name__)
+                        logger.debug("skill %s seeders failed: %s", name, e)
         return out
 
     # ── full sweep ─────────────────────────────────────────────────────
@@ -127,11 +148,22 @@ class ClusterOrchestrator:
 
         repo.begin_batch()
         try:
+            # Multiple clusterers can share a `cluster_type` (e.g. Django's
+            # viewset / apiview / model-usage and Celery's task all emit
+            # 'execution'). Wipe each TYPE exactly once up front, otherwise
+            # the second clusterer's `delete_all_of_type` erases the first
+            # clusterer's freshly written rows.
+            wiped_types: set[str] = set()
             for clusterer in self._clusterers:
-                wiped = repo.delete_all_of_type(clusterer.cluster_type)
-                logger.info(
-                    "rebuilding type=%s (wiped %d stale)", clusterer.cluster_type, wiped
-                )
+                ctype = clusterer.cluster_type
+                if ctype in wiped_types:
+                    continue
+                wiped = repo.delete_all_of_type(ctype)
+                wiped_types.add(ctype)
+                logger.info("wiped type=%s (%d stale)", ctype, wiped)
+
+            for clusterer in self._clusterers:
+                logger.info("rebuilding from clusterer=%s", clusterer.__class__.__name__)
                 for seed in clusterer.seeds():
                     try:
                         cluster = clusterer.build(seed)
@@ -143,10 +175,27 @@ class ClusterOrchestrator:
                     # Cuts the orphan-root noise without losing real flows.
                     if len(cluster.members) < 2:
                         continue
+                    # Propagate the seed's kind (url_flow / viewset / ...)
+                    # onto the cluster header so the tree UI can group.
+                    if seed.kind:
+                        cluster.kind = seed.kind
                     cluster.cohesion_score = _cohesion_score(cluster)
+                    # parent_id is filled in by the hierarchy pass below.
                     repo.upsert(cluster)
-                    type_breakdown[clusterer.cluster_type] += 1
+                    type_breakdown[cluster.kind or clusterer.cluster_type] += 1
                     total += 1
+
+            # Hierarchy pass — runs inside the same batch envelope so the
+            # project/app upserts and the feature reparenting commit together.
+            hierarchy_stats: dict = {}
+            try:
+                hierarchy_stats = HierarchyBuilder(
+                    storage=self._storage,
+                    config=self._config,
+                    skill_loader=self._skill_loader,
+                ).build()
+            except Exception as e:
+                logger.warning("hierarchy build failed: %s", e)
         finally:
             repo.end_batch()
 
@@ -159,6 +208,7 @@ class ClusterOrchestrator:
             "count": total,
             "type_breakdown": dict(type_breakdown),
             "duration_ms": duration_ms,
+            "hierarchy": hierarchy_stats,
         }
         try:
             get_bus().publish(CLUSTERS_REBUILT, payload)
@@ -206,6 +256,13 @@ class ClusterOrchestrator:
                     continue
                 rebuilt.id = cid
                 rebuilt.cohesion_score = _cohesion_score(rebuilt)
+                # Critical: preserve hierarchy fields from the old row.
+                # The rebuilt Cluster defaults parent_id=None / level='feature',
+                # which would otherwise wipe the work the HierarchyBuilder did
+                # at the last full sweep every time a watched file changes.
+                rebuilt.parent_id = old.parent_id
+                rebuilt.level = old.level or "feature"
+                rebuilt.kind = old.kind or rebuilt.kind
                 repo.upsert(rebuilt)
                 self._publish_update(cid, rebuilt.name, rebuilt.type, len(rebuilt.members))
                 updated += 1

@@ -4,7 +4,37 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added — Hierarchical clusters
+
+- **Schema v3** (`core/storage/schema/v3_hierarchy_and_skills.sql`) — `clusters` gains `parent_id` / `level` / `kind`; idempotent migration applied on next startup via numbered migration runner. Existing v2 rows default `level='feature'` so prior installs upgrade cleanly.
+- **Three-level tree: project → app → feature** — every project now has exactly one root cluster (`level='project'`), one cluster per detected app, and feature clusters parented to their owning app. Best-effort: features whose entry-point file doesn't match any app fall through to the project root rather than disappearing.
+- **`HierarchyBuilder`** (`core/clusters/hierarchy_builder.py`) runs at the end of every `rebuild_all()` inside the same batch envelope as the cluster sweep. App paths come from either `[clusters] apps = [...]` globs in `cortex.toml` (override) OR from each loaded skill's `Skill.discover_apps()` (default). Apps that the watcher would ignore (`archive/`, `.venv/`, `node_modules/`, …) are filtered out before becoming clusters.
+- **`Skill.get_cluster_seeders(storage, graph)`** + **`Skill.discover_apps()`** hooks on the `Skill` ABC so framework knowledge stays in the skills directory. Core never imports framework-specific clusterers — Django contributes `ViewsetClusterer`, `ApiViewClusterer`, `ModelUsageClusterer`; Celery contributes `TaskClusterer`.
+- **`GET /api/clusters/tree`** — server assembles the full hierarchy into nested children arrays in one SQL pull via the new `ClusterRepository.all_for_tree()`. The route is registered *before* `/api/clusters/{cluster_id}` so FastAPI matches the literal path instead of parsing `"tree"` as an int.
+- **`ClusterRepository.set_parent(cluster_id, parent_id)`** for cheap reparent UPDATEs and `all_for_tree()` for one-shot tree fetches.
+
+### Added — Per-skill SQLite tables (no more JSON files)
+
+- **27 new per-skill tables** replace the old `.cortex/skill_index/*.json` files: `django_models`, `django_serializers`, `django_viewsets`, `django_url_configs`, `django_api_chains`, `django_signals`, `nextjs_routes`, `nextjs_api_routes`, `nextjs_server_actions`, `nextjs_files`, `react_components`, `typescript_files`, `celery_tasks`, `celery_apps`, FastAPI / Flutter / Go / C# table sets, plus a `skill_blob` fallback for skills not yet migrated to structured writes.
+- **`SkillIndexStore` is now SQLite-backed** (`core/storage/skill_index.py`) with the same `save / load / load_all / merge_file / remove_file` surface as before. Django and Next.js paths dual-write to their structured tables for cross-table SQL queries.
+- **Legacy `.cortex/skill_index/*.json` is purged on daemon boot** (`core/daemon/daemon.py` and `cortex serve`) via `purge_legacy_json()` — files are deleted and the empty directory is cleaned up. Skills get their state back from the new SQLite tables.
+
+### Added — Dashboard hierarchical view
+
+- **Clusters tab is now a folder-style collapsible tree** (project → app → feature). The old flat list and the Tree/List toggle are gone — there is one view: hierarchical, with ▸/▾ carets, nested indent, and click-anywhere-on-a-parent-row to expand/collapse.
+- **Expand all / Collapse all toolbar buttons** — one click opens or closes every parent in the tree.
+- **Dynamic framework filter chips** — populated from the frameworks actually present in the loaded tree (e.g. `django`, `nextjs`, `react`, `celery`, `python`); compose with the existing type chips (`All / Execution / Pattern / Change`) and the free-text search box.
+- **First-paint default** — every app starts collapsed so the dashboard opens with the app list, not 600+ inlined features. User toggles persist across live `CLUSTER_UPDATED` reloads.
+
+### Fixed
+
+- **`rebuild_all()` was wiping freshly-written rows** — multiple clusterers can share a `cluster_type` (e.g. Django's viewset / apiview / model-usage and Celery's task all emit `'execution'`), so calling `delete_all_of_type` *per clusterer* erased each prior clusterer's output. Fixed by wiping each TYPE exactly once before any clusterer of that type runs.
+- **`rebuild_for_file()` was destroying the hierarchy on every watched edit** — the partial-update path constructed a fresh `Cluster` dataclass (default `parent_id=None, level='feature', kind=None`) and `repo.upsert()` wrote those defaults back, so every save-to-disk silently un-parented the touched feature cluster. Now the rebuilt cluster carries `parent_id` / `level` / `kind` from the prior row.
+
+### Changed
+
+- **`core/dashboard/clusters.js`** — rewritten around `state.tree` (single source of truth) instead of `state.clusters` (flat list). The flat-list code path, `state.view`, and the View toggle chip group were removed.
+- **`/api/clusters/tree` empty case** — returns `{"tree": null, "orphans": []}` when no rows exist; the dashboard surfaces the existing empty-state with the ⟳ rebuild button.
 
 ## [0.0.9] — 2026-05-28
 

@@ -48,10 +48,49 @@ def _apply_v2_clusters(conn: sqlite3.Connection) -> None:
     conn.executescript(sql)
 
 
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(r[1] == column for r in rows)
+
+
+def _apply_v3_hierarchy_and_skills(conn: sqlite3.Connection) -> None:
+    """v3: add cluster hierarchy columns + per-skill SQLite tables.
+
+    The SQL file has unconditional `ALTER TABLE ADD COLUMN` statements
+    (sqlite has no `ALTER ... IF NOT EXISTS`). We split out those three
+    statements and guard each one so re-running the migration step is
+    safe on partially-applied DBs.
+    """
+    sql = (_SCHEMA_DIR / "v3_hierarchy_and_skills.sql").read_text(encoding="utf-8")
+
+    # Guarded ALTER TABLE clusters ADD COLUMN ...
+    for column, ddl in (
+        ("parent_id", "ALTER TABLE clusters ADD COLUMN parent_id INTEGER REFERENCES clusters(id) ON DELETE CASCADE"),
+        ("level", "ALTER TABLE clusters ADD COLUMN level TEXT NOT NULL DEFAULT 'feature'"),
+        ("kind", "ALTER TABLE clusters ADD COLUMN kind TEXT"),
+    ):
+        if not _column_exists(conn, "clusters", column):
+            conn.execute(ddl)
+
+    # Strip the ALTER statements out of the SQL before executescript runs
+    # the rest. We split on the "-- ── Clusters: hierarchy" header and
+    # take everything from the next section onward.
+    marker = "-- ── Django"
+    idx = sql.find(marker)
+    if idx == -1:
+        # Defensive: if the marker moves, just execute the whole script
+        # but expect the alters to no-op (they were guarded above).
+        rest = sql
+    else:
+        rest = sql[idx:]
+    conn.executescript(rest)
+
+
 # (target_version, applier). Steps run in order; each step is idempotent
 # because every CREATE uses IF NOT EXISTS.
 _MIGRATIONS: list[tuple[int, callable]] = [
     (2, _apply_v2_clusters),
+    (3, _apply_v3_hierarchy_and_skills),
 ]
 
 

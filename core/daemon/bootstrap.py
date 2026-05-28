@@ -48,6 +48,12 @@ class ClustersConfig:
     # How far back co-change clustering reads git history when `change`
     # is enabled and `cortex clusters analyze-git` is invoked.
     git_history_days: int = 90
+    # App boundary globs (override of skill-declared apps).
+    # Each entry is a path glob relative to repo_path. Matching directories
+    # become an `app`-level cluster; feature clusters whose files live
+    # under them get parented to the app. When empty (default), skills'
+    # `discover_apps()` results are used.
+    apps: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -137,6 +143,7 @@ def load_config(config_path: Path | None = None) -> CortexConfig:
             pattern=clusters_raw.get("pattern", False),
             change=clusters_raw.get("change", False),
             git_history_days=clusters_raw.get("git_history_days", 90),
+            apps=list(clusters_raw.get("apps", []) or []),
         ),
         redundancy=RedundancyConfig(
             enabled=redundancy_raw.get("enabled", True),

@@ -83,6 +83,10 @@ class CelerySkill(Skill):
         from skills.celery.tools.celery_tools import make_celery_tools
         return make_celery_tools(self)
 
+    def get_cluster_seeders(self, storage, graph) -> list:
+        from skills.celery.clusters.task_clusterer import TaskClusterer
+        return [TaskClusterer(storage)]
+
     async def on_file_change(self, event: ChangeEvent) -> None:
         if self._watcher:
             await self._watcher.on_file_change(event)

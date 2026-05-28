@@ -79,9 +79,17 @@ class CortexDaemon:
 
     async def _init_storage(self) -> None:
         from core.storage.storage_manager import StorageManager
+        from core.storage.skill_index import purge_legacy_json
         self._storage_manager = StorageManager(self.config.storage)
         await self._storage_manager.initialize()
         self.shutdown.register("storage", self._storage_manager)
+        # Schema v3 stores skill data in SQLite. If the project was indexed
+        # under the old JSON-based store, those files are now stale —
+        # delete them so we don't keep two sources of truth.
+        try:
+            purge_legacy_json(self.config.project_root)
+        except Exception as e:
+            logger.warning("legacy skill_index cleanup failed: %s", e)
         logger.info("storage initialized")
 
     async def _init_graph(self) -> None:

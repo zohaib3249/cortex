@@ -150,6 +150,54 @@
       padding: 40px 20px; text-align: center; color: var(--muted); font-size: 12px;
     }
 
+    /* Folder-style collapsible tree (project → app → feature). No row
+       borders; depth comes from indent + caret. Click anywhere on a
+       parent row to expand/collapse. */
+    .clusters-tree { padding: 4px 0; }
+    .ctree-node { font-size: 11px; }
+    .ctree-row {
+      display: flex; align-items: center; gap: 6px;
+      padding: 3px 10px 3px 4px; cursor: pointer;
+      color: var(--text); line-height: 1.5;
+      user-select: none;
+    }
+    .ctree-row:hover { background: #131820; }
+    .ctree-row.active { background: #1f2d3d; }
+    .ctree-caret {
+      display: inline-block; width: 12px; flex-shrink: 0;
+      color: var(--muted);
+      font-family: ui-monospace, monospace; font-size: 10px;
+      text-align: center;
+    }
+    .ctree-node.leaf > .ctree-row .ctree-caret { visibility: hidden; }
+    .ctree-dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      flex-shrink: 0; margin-right: 2px;
+    }
+    .ctree-dot.project   { background: #b392f0; }
+    .ctree-dot.app       { background: #56d364; }
+    .ctree-dot.execution { background: #58a6ff; }
+    .ctree-dot.pattern   { background: #d29922; }
+    .ctree-dot.change    { background: #f85149; }
+    .ctree-dot.viewset, .ctree-dot.apiview, .ctree-dot.model_usage,
+    .ctree-dot.celery_task, .ctree-dot.task { background: #58a6ff; }
+    .ctree-name {
+      color: var(--text); flex: 1;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .ctree-row.parent .ctree-name { font-weight: 600; }
+    .ctree-count {
+      color: var(--muted); font-size: 10px; flex-shrink: 0;
+      padding: 0 4px;
+    }
+    .ctree-children { padding-left: 14px; }
+    .ctree-node.collapsed > .ctree-children { display: none; }
+    .ctree-node.row-pulse > .ctree-row { animation: cluster-pulse 1.6s ease-out; }
+    .ctree-section-label {
+      padding: 12px 10px 4px; color: var(--muted); font-size: 9px;
+      text-transform: uppercase; letter-spacing: 0.5px;
+    }
+
     #cluster-detail { flex: 1; overflow-y: auto; padding: 16px 22px; }
     .cluster-detail-header { margin-bottom: 14px; }
     .cluster-detail-header h2 { margin: 0 0 4px; font-size: 16px; color: var(--text); }
@@ -665,12 +713,17 @@
 <div id="view-clusters" class="hidden-view">
   <div class="clusters-toolbar">
     <span class="clusters-filter-group" id="clusters-type-chips">
-      <button type="button" class="cluster-chip active" data-type="">All</button>
+      <button type="button" class="cluster-chip active" data-type="">All types</button>
       <button type="button" class="cluster-chip" data-type="execution">Execution</button>
       <button type="button" class="cluster-chip" data-type="pattern">Pattern</button>
       <button type="button" class="cluster-chip" data-type="change">Change</button>
     </span>
+    <span class="clusters-filter-group" id="clusters-framework-chips" title="Frameworks present in this project">
+      <button type="button" class="cluster-chip active" data-framework="">All frameworks</button>
+    </span>
     <input type="search" id="clusters-search" placeholder="Filter name / symbol…" autocomplete="off" />
+    <button type="button" id="clusters-expand-all" title="Expand every node">⊞ expand all</button>
+    <button type="button" id="clusters-collapse-all" title="Collapse every node">⊟ collapse all</button>
     <button type="button" id="clusters-refresh" title="Reload from server">↻ refresh</button>
     <button type="button" id="clusters-rebuild" title="Force a full rebuild">⟳ rebuild</button>
     <div class="clusters-spacer"></div>
@@ -678,6 +731,7 @@
   </div>
   <div class="clusters-body">
     <div id="clusters-list">
+      <div id="clusters-tree" class="clusters-tree"></div>
       <div id="clusters-empty" class="clusters-empty">
         No clusters built yet. The first sweep runs automatically on daemon start —
         click <b>⟳ rebuild</b> to trigger one now.

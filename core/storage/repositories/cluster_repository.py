@@ -51,8 +51,9 @@ class ClusterRepository:
         if cluster.id is None:
             cur = self._db.execute(
                 "INSERT INTO clusters"
-                " (name, type, framework, cohesion_score, entry_point, last_updated)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                " (name, type, framework, cohesion_score, entry_point, last_updated,"
+                "  parent_id, level, kind)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     cluster.name,
                     cluster.type,
@@ -60,6 +61,9 @@ class ClusterRepository:
                     cluster.cohesion_score,
                     cluster.entry_point,
                     now,
+                    cluster.parent_id,
+                    cluster.level or "feature",
+                    cluster.kind,
                 ),
             )
             cluster_id = int(cur.lastrowid)
@@ -68,7 +72,8 @@ class ClusterRepository:
             self._db.execute(
                 "UPDATE clusters SET"
                 " name = ?, type = ?, framework = ?, cohesion_score = ?,"
-                " entry_point = ?, last_updated = ?"
+                " entry_point = ?, last_updated = ?,"
+                " parent_id = ?, level = ?, kind = ?"
                 " WHERE id = ?",
                 (
                     cluster.name,
@@ -77,6 +82,9 @@ class ClusterRepository:
                     cluster.cohesion_score,
                     cluster.entry_point,
                     now,
+                    cluster.parent_id,
+                    cluster.level or "feature",
+                    cluster.kind,
                     cluster_id,
                 ),
             )
@@ -122,7 +130,7 @@ class ClusterRepository:
     def get(self, cluster_id: int, *, with_members: bool = True) -> Cluster | None:
         row = self._db.execute(
             "SELECT id, name, type, framework, cohesion_score, entry_point,"
-            " last_updated FROM clusters WHERE id = ?",
+            " last_updated, parent_id, level, kind FROM clusters WHERE id = ?",
             (cluster_id,),
         ).fetchone()
         if row is None:
@@ -192,7 +200,7 @@ class ClusterRepository:
 
         sql = (
             "SELECT DISTINCT c.id, c.name, c.type, c.framework, c.cohesion_score,"
-            " c.entry_point, c.last_updated"
+            " c.entry_point, c.last_updated, c.parent_id, c.level, c.kind"
             " FROM clusters c"
             + join_clause
         )
@@ -239,6 +247,39 @@ class ClusterRepository:
         ).fetchall()
         return [int(r["cluster_id"]) for r in rows]
 
+    def all_for_tree(self) -> list[Cluster]:
+        """All clusters across the project, in id order. Used by the
+        /api/clusters/tree endpoint and the hierarchy builder."""
+        rows = self._db.execute(
+            "SELECT id, name, type, framework, cohesion_score, entry_point,"
+            " last_updated, parent_id, level, kind FROM clusters"
+            " ORDER BY level, id"
+        ).fetchall()
+        clusters: list[Cluster] = []
+        if not rows:
+            return clusters
+        # Build member_count in a single aggregate query.
+        counts = {
+            r["cluster_id"]: int(r["n"])
+            for r in self._db.execute(
+                "SELECT cluster_id, COUNT(*) AS n FROM cluster_members GROUP BY cluster_id"
+            ).fetchall()
+        }
+        for r in rows:
+            c = _cluster_from_row(r)
+            c.member_count = counts.get(c.id, 0)
+            clusters.append(c)
+        return clusters
+
+    def set_parent(self, cluster_id: int, parent_id: int | None) -> None:
+        """Used by the hierarchy builder once it's decided what app a
+        feature cluster belongs to. Cheap UPDATE; no member changes."""
+        self._db.execute(
+            "UPDATE clusters SET parent_id = ? WHERE id = ?",
+            (parent_id, int(cluster_id)),
+        )
+        self._maybe_commit()
+
     def related_to_symbol(self, symbol: str, *, limit: int = 20) -> dict:
         """Return clusters containing `symbol` plus clusters that share at
         least one member with them. Two-stage SQL — first the direct hits,
@@ -249,7 +290,7 @@ class ClusterRepository:
         """
         direct_rows = self._db.execute(
             "SELECT DISTINCT c.id, c.name, c.type, c.framework, c.cohesion_score,"
-            " c.entry_point, c.last_updated"
+            " c.entry_point, c.last_updated, c.parent_id, c.level, c.kind"
             " FROM clusters c JOIN cluster_members m ON m.cluster_id = c.id"
             " WHERE m.symbol = ?"
             " ORDER BY c.last_updated DESC LIMIT ?",
@@ -263,7 +304,8 @@ class ClusterRepository:
         placeholders = ",".join("?" * len(direct_ids))
         related_rows = self._db.execute(
             f"SELECT DISTINCT c2.id, c2.name, c2.type, c2.framework,"
-            f" c2.cohesion_score, c2.entry_point, c2.last_updated"
+            f" c2.cohesion_score, c2.entry_point, c2.last_updated,"
+            f" c2.parent_id, c2.level, c2.kind"
             f" FROM cluster_members m1"
             f" JOIN cluster_members m2 ON m2.symbol = m1.symbol AND m2.file = m1.file"
             f"   AND m2.cluster_id != m1.cluster_id"
@@ -283,7 +325,10 @@ class ClusterRepository:
 
 
 def _cluster_from_row(row) -> Cluster:
-    """Build a Cluster from a sqlite3.Row over the `clusters` table."""
+    """Build a Cluster from a sqlite3.Row over the `clusters` table.
+    Handles both v2 (no hierarchy cols) and v3 (parent_id/level/kind)
+    by checking the row keys."""
+    keys = row.keys() if hasattr(row, "keys") else []
     return Cluster(
         id=int(row["id"]),
         name=row["name"],
@@ -292,4 +337,7 @@ def _cluster_from_row(row) -> Cluster:
         cohesion_score=float(row["cohesion_score"]),
         entry_point=row["entry_point"],
         last_updated=float(row["last_updated"]),
+        parent_id=(int(row["parent_id"]) if "parent_id" in keys and row["parent_id"] is not None else None),
+        level=(row["level"] if "level" in keys and row["level"] else "feature"),
+        kind=(row["kind"] if "kind" in keys else None),
     )

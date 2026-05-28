@@ -23,6 +23,8 @@ class Seed:
     name: str               # human-readable cluster name, e.g. "POST /api/users/"
     entry_node_id: str      # graph node id, e.g. "exec:/abs/path.py:create_user"
     framework: str | None = None
+    kind: str | None = None     # cluster `kind` column: 'url_flow' | 'viewset' | 'celery_task' | 'apiview' | 'model_usage' | 'orphan_root' | ...
+    file: str | None = None     # absolute file path of the entry, used by the hierarchy builder for app-parent assignment
 
 
 class Clusterer(ABC):

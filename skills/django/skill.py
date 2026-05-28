@@ -312,6 +312,42 @@ class DjangoSkill(Skill):
             enrichers.append(self._model_enricher)
         return enrichers
 
+    def get_cluster_seeders(self, storage, graph) -> list:
+        """Django-specific cluster seeders. Loaded only when this skill is
+        active. Core never imports any of these directly."""
+        from skills.django.clusters.viewset_clusterer import ViewsetClusterer
+        from skills.django.clusters.apiview_clusterer import ApiViewClusterer
+        from skills.django.clusters.model_usage_clusterer import ModelUsageClusterer
+        return [
+            ViewsetClusterer(storage),
+            ApiViewClusterer(storage),
+            ModelUsageClusterer(storage),
+        ]
+
+    def discover_apps(self) -> list:
+        """Each directory under the project that contains apps.py or
+        models.py is treated as a Django app. Returns dicts {name, path}."""
+        if not self._core:
+            return []
+        from pathlib import Path
+        repo = Path(self._core.config.repo_path).resolve()
+        out: list[dict] = []
+        # Walk the project for apps.py files (Django's app marker).
+        # Bounded by skip-dirs: don't follow into node_modules / .venv etc.
+        SKIP = {".git", ".venv", "node_modules", "__pycache__", ".cortex", "dist", "build"}
+        for apps_py in repo.rglob("apps.py"):
+            if any(part in SKIP for part in apps_py.parts):
+                continue
+            app_dir = apps_py.parent
+            # Derive a dotted name from path relative to repo.
+            try:
+                rel = app_dir.relative_to(repo)
+            except ValueError:
+                continue
+            name = ".".join(rel.parts) or app_dir.name
+            out.append({"name": name, "path": str(app_dir)})
+        return out
+
     async def on_file_change(self, event: ChangeEvent) -> None:
         if self._watcher:
             await self._watcher.on_file_change(event)

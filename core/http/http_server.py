@@ -333,6 +333,57 @@ class HttpServer:
                 ],
             }
 
+        @app.get("/api/clusters/tree")
+        async def clusters_tree():
+            """Hierarchical tree (project → app → feature). One SQL pull
+            via `all_for_tree()`, assembled into nested children arrays
+            on the server. The dashboard renders this as a collapsible
+            tree without further joins.
+
+            NOTE: registered BEFORE `/api/clusters/{cluster_id}` because
+            FastAPI matches routes in definition order; otherwise `tree`
+            is parsed as an int id and 422s.
+            """
+            repo = getattr(self._storage, "clusters", None)
+            if repo is None:
+                return {"tree": None, "orphans": []}
+            clusters = repo.all_for_tree()
+            if not clusters:
+                return {"tree": None, "orphans": []}
+
+            def to_node(c) -> dict:
+                return {
+                    "id": c.id,
+                    "name": c.name,
+                    "type": c.type,
+                    "level": c.level,
+                    "kind": c.kind,
+                    "framework": c.framework,
+                    "cohesion_score": c.cohesion_score,
+                    "entry_point": c.entry_point,
+                    "member_count": c.member_count,
+                    "last_updated": c.last_updated,
+                    "children": [],
+                }
+
+            by_id: dict[int, dict] = {c.id: to_node(c) for c in clusters}
+            root: dict | None = None
+            orphans: list[dict] = []
+            for c in clusters:
+                node = by_id[c.id]
+                if c.level == "project" or c.parent_id is None:
+                    if root is None and c.level == "project":
+                        root = node
+                    elif c.level != "project":
+                        orphans.append(node)
+                else:
+                    parent = by_id.get(c.parent_id)
+                    if parent is None:
+                        orphans.append(node)
+                    else:
+                        parent["children"].append(node)
+            return {"tree": root, "orphans": orphans}
+
         @app.get("/api/clusters/{cluster_id}")
         async def get_cluster_route(cluster_id: int):
             """Header + full member list for one cluster."""
@@ -402,6 +453,7 @@ class HttpServer:
             loop = asyncio.get_running_loop()
             loop.run_in_executor(None, orch.rebuild_all)
             return {"status": "rebuild dispatched"}
+
 
         @app.get("/api/logs")
         async def logs(limit: int = 200):
