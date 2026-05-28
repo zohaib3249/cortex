@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.0.9] — 2026-05-28
+
 ### Added
 
 - **`cortex serve` now runs the cluster engine** (worker + orchestrator + bus consumer + initial sweep), not just `cortex start`. Editors that spawn `cortex serve` for MCP (Cursor, Claude Code, …) now populate clusters automatically. Without this, hitting `POST /api/clusters/rebuild` returned `{"error": "cluster engine not running"}` — which is exactly what users saw on projects that only had `cortex serve` running.
@@ -140,7 +144,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.8...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.9...HEAD
+[0.0.9]: https://github.com/zohaib3249/cortex/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/zohaib3249/cortex/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/zohaib3249/cortex/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/zohaib3249/cortex/compare/v0.0.5...v0.0.6
