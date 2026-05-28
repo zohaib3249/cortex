@@ -4,7 +4,9 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Django `chain_builder` crashed in three more places** when fed restored-from-SQLite (dict-shaped) data: `_routes_for_viewset` (`a.methods`), `_resolve_include` (`child.view_name`, `router.viewset`, `router.prefix`), `_pattern_chain` (`pattern.view_name`), `_viewset_payload` (`vs.serializer_class`, `ser.model`, etc.), `build_api_chains` (`config.patterns`, `av.http_methods`, `fv.methods`), and `_index_configs_by_module` (`cfg.file`). All call sites now use the `_get` helper so dataclass and dict shapes work the same. Verified by replaying the live ecom skill blob — 394 chains built without error.
 
 ## [1.0.1] — 2026-05-28
 
