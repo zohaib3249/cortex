@@ -119,16 +119,44 @@ See [Universal action protocol](#universal-action-protocol-all-code-changes).
 
 **Required** whenever you are about to add a file, class, function, method, route, component, hook, constant, or utility — not only on large features.
 
-Answer these **in writing** (one short line each) before the first edit:
+Answer these **in writing** (one short line each) before the first edit. **If any "STOP if match" cell returns a result, you do NOT write new code — extend the existing symbol.**
 
-| # | Question | How to check (Cortex) |
-|---|----------|------------------------|
-| 1 | Does this **symbol name** already exist? | `find_symbol("ExactName")` + `search_codebase("ExactName")` |
-| 2 | Does something **already do this job** under a different name? | `search_codebase` with behavior keywords (e.g. `"send email"`, `"validate cart"`) |
-| 3 | Is there an existing **hub** to extend (service, view, component)? | L2 `get_file_metadata` on candidate files from L1 |
-| 4 | Would this **duplicate a route, API, or URL**? | Framework skills if active (`list_django_urls`, `get_route_tree`, …) + `search_codebase` |
-| 5 | Would this **duplicate graph wiring** (same import/call edge twice)? | `get_graph_neighbors` on the file you would edit |
-| 6 | Am I creating a **parallel module** instead of extending one? | `find_dependencies` — prefer editing the module that already has dependents |
+| # | Question | Exact tool call | Rule |
+|---|----------|------------------|------|
+| 1 | Does this **symbol name** already exist? | `find_symbol("ExactName")` | **STOP if any row returned.** Extend, do not duplicate. |
+| 2 | Does something **already do this job** under a different name? | `search_codebase("<behavior keywords>")` (e.g. `"send email"`, `"validate cart"`) | **STOP if any result.** Reuse via import. |
+| 3 | Is there an existing **hub** to extend (service, view, component)? | `get_file_metadata(path)` on candidate files from #2 | If hub found, add a method there — do NOT create a parallel `*Service`. |
+| 4 | Would this **duplicate a route, API, or URL**? | Framework skills if active (`list_django_urls`, `get_route_tree`, `list_api_routes`, …) + `search_codebase` | **STOP if duplicate.** Update the existing route handler. |
+| 5 | About to call a real symbol you didn't define? Get its exact signature first. | `find_symbol("ClassName.method_name")` | Treat the returned signature as **ground truth** — your training-data signature is irrelevant. |
+| 6 | About to **find a pattern** ("how is X done here?") | `get_pattern("viewset_layer" \| "service_layer" \| "celery_task" \| "next_app_route" \| "dependency_injection")` | Returns the fingerprint **+ 3 real examples from this repo**. Follow the pattern; don't invent one. |
+| 7 | About to **modify** an existing symbol? | `check_impact(symbol="Name")` | Returns one compact payload: direct callers, indirect chain, imports_from, imported_by, graph neighbors, risk_level. **Plan for every blast-radius row before editing.** |
+| 8 | Am I creating a **parallel module** instead of extending one? | `find_dependencies(path)` — prefer editing the module that already has dependents | Module with the most dependents = correct hub. |
+
+### Cluster-aware shortcut
+
+Before running the gate, ask: "is the area I'm touching already a known cluster?"
+
+```
+find_clusters(member_contains="<symbol or feature keyword>")
+   → if non-empty: get_cluster(<id>) gives the whole feature in one call.
+```
+
+One `get_cluster` call replaces a 5-call discovery ladder for understanding a feature. Use it whenever you're about to modify code in an area you don't already own.
+
+### Worked example — agent task: "add a user-creation flow"
+
+```
+1. find_clusters(member_contains="user")        → 1 cluster: "POST /api/users/"
+   get_cluster(<id>) → see entry point + members (AuthViewSet.create, UserSerializer, UserService.create_user, …)
+2. find_symbol("UserService")                   → 1 row: services/user.py:8
+   STOP. Extend UserService instead of creating UserCreator.
+3. find_symbol("UserService.create_user")       → 1 row, signature: create_user(self, email: str) -> User
+   STOP. The method exists. Read it, decide whether your need is already met.
+4. check_impact(symbol="create_user")           → direct_callers=[AuthViewSet.signup], risk_level=LOW
+   Safe to extend create_user's body. Plan to update AuthViewSet only if signature changes.
+5. get_pattern("service_layer")                 → fingerprint + 3 examples (UserService, OrderService, …)
+   Match the constructor-injection style shown in the examples.
+```
 
 ### Decision after the gate
 
@@ -136,7 +164,7 @@ Answer these **in writing** (one short line each) before the first edit:
 |--------|--------|
 | **Match found** (same or overlapping behavior) | **Extend** the existing symbol/file. Do not add a second implementation. |
 | **Similar but different** | Reuse via import/call; document why a new symbol is needed in your plan. |
-| **No match** | Proceed — note “dedupe check: no match” in one line, then implement. |
+| **No match** | Proceed — note "dedupe check: no match" in one line, then implement. |
 
 ### After you write (redundancy verify)
 
@@ -147,17 +175,18 @@ Answer these **in writing** (one short line each) before the first edit:
 | Dead parallel path? | `find_symbol_usages` on new public API — expect real callers |
 | Duplicate edges? | `get_graph_neighbors` if you added imports/calls |
 
-Tell the user explicitly: **“Dedupe: extended X”** or **“Dedupe: no existing implementation; added Y.”**
+Tell the user explicitly: **"Dedupe: extended X"** or **"Dedupe: no existing implementation; added Y."**
 
 ### What counts as redundant (do not add)
 
-- Second `UserService`, `handleSubmit`, `OrderSerializer`, or `/api/orders/` when one exists  
-- New `utils/helpers.py` when `core/utils.py` already has the same helpers  
-- Copy-paste handler “for clarity” next to an existing one  
-- New React component that only wraps an existing component with no new behavior  
-- New MCP tool, CLI command, or config key that mirrors an existing one  
+- Second `UserService`, `UserManager`, `UserHandler` when one exists — pick the existing one and extend it.
+- Second `*Service`, `*Manager`, `*Helper`, or `*Util` with the same domain prefix as an existing class.
+- Second `utils.py`, `helpers.py`, `common.py` in any folder that already has one — append to the existing file.
+- Copy-paste handler "for clarity" next to an existing one — refactor the existing one if it's unclear.
+- New React component that only wraps an existing component with no new behavior — pass props or use composition instead.
+- New MCP tool, CLI command, or config key that mirrors an existing one.
 
-**Exception:** User explicitly asked for a duplicate (e.g. A/B variant, deprecated shim) — say so in the plan.
+**Exception:** User explicitly asked for a duplicate (e.g. A/B variant, deprecated shim) — say so in the plan before adding it.
 
 ---
 

@@ -95,6 +95,71 @@
     .feed-row .feed-data { flex: 1; min-width: 0; color: var(--muted); font-family: ui-monospace, monospace; font-size: 10px; word-break: break-all; }
     #feed-empty { padding: 40px 16px; text-align: center; color: var(--muted); font-size: 12px; }
 
+    /* Clusters full-screen view (shares .logs-toolbar styling) */
+    #view-clusters {
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+      height: calc(100vh - 49px);
+    }
+    .clusters-toolbar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      padding: 10px 16px; border-bottom: 1px solid var(--border);
+      font-size: 11px; color: var(--muted);
+    }
+    .clusters-toolbar input[type="search"],
+    .clusters-toolbar button {
+      background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; padding: 4px 8px; font-size: 11px;
+    }
+    .clusters-toolbar input[type="search"] { min-width: 240px; }
+    .clusters-toolbar button { cursor: pointer; }
+    .clusters-filter-group { display: flex; gap: 4px; }
+    .cluster-chip {
+      background: var(--surface) !important; color: var(--muted) !important;
+      border: 1px solid var(--border) !important; padding: 4px 10px !important;
+      border-radius: 12px !important; cursor: pointer;
+    }
+    .cluster-chip.active { background: #1f2d3d !important; color: var(--blue) !important; border-color: var(--blue) !important; }
+    .clusters-spacer { flex: 1; }
+    .clusters-stat { color: var(--muted); font-size: 10px; }
+
+    .clusters-body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+    #clusters-list {
+      width: 320px; min-width: 280px; max-width: 360px;
+      overflow-y: auto; border-right: 1px solid var(--border); background: #0d1117;
+    }
+    .cluster-row {
+      padding: 10px 14px; border-bottom: 1px solid #161b22; cursor: pointer;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .cluster-row:hover { background: #131820; }
+    .cluster-row.active { background: #1f2d3d; }
+    .cluster-row .row1 { display: flex; align-items: center; gap: 6px; }
+    .cluster-row .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .cluster-row .dot.execution { background: #58a6ff; }
+    .cluster-row .dot.pattern   { background: #d29922; }
+    .cluster-row .dot.change    { background: #f85149; }
+    .cluster-row .cname { color: var(--text); font-size: 12px; font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cluster-row .cmeta { color: var(--muted); font-size: 10px; display: flex; gap: 8px; }
+    .cluster-row .framework-badge { background: var(--surface); border-radius: 8px; padding: 1px 6px; }
+    .cluster-row.pulse { animation: cluster-pulse 1.6s ease-out; }
+    @keyframes cluster-pulse {
+      0%   { background: rgba(88, 166, 255, 0.25); }
+      100% { background: transparent; }
+    }
+    .clusters-empty, .cluster-detail-empty {
+      padding: 40px 20px; text-align: center; color: var(--muted); font-size: 12px;
+    }
+
+    #cluster-detail { flex: 1; overflow-y: auto; padding: 16px 22px; }
+    .cluster-detail-header { margin-bottom: 14px; }
+    .cluster-detail-header h2 { margin: 0 0 4px; font-size: 16px; color: var(--text); }
+    .cluster-detail-meta { color: var(--muted); font-size: 11px; display: flex; gap: 12px; flex-wrap: wrap; }
+    .cluster-members-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .cluster-members-table th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--muted); font-weight: 600; }
+    .cluster-members-table td { padding: 5px 8px; border-bottom: 1px solid #161b22; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .cluster-members-table tr:hover td { background: #131820; }
+    .cluster-members-table .role { color: var(--blue); font-size: 10px; text-transform: uppercase; }
+
     /* Logs full-screen view */
     #view-logs {
       display: flex; flex-direction: column; min-height: 0; overflow: hidden;
@@ -453,6 +518,7 @@
     <button type="button" id="nav-dashboard" class="active">Dashboard</button>
     <button type="button" id="nav-feed">Feed</button>
     <button type="button" id="nav-logs">Logs</button>
+    <button type="button" id="nav-clusters">Clusters</button>
     <button type="button" id="nav-operations">Operations</button>
   </nav>
   <div class="repo" id="repo-path" title="">—</div>
@@ -593,6 +659,33 @@
   </div>
   <div id="logs-body" class="wrap">
     <div id="logs-empty">No logs yet — `cortex start` or `cortex serve` will populate this.</div>
+  </div>
+</div>
+
+<div id="view-clusters" class="hidden-view">
+  <div class="clusters-toolbar">
+    <span class="clusters-filter-group" id="clusters-type-chips">
+      <button type="button" class="cluster-chip active" data-type="">All</button>
+      <button type="button" class="cluster-chip" data-type="execution">Execution</button>
+      <button type="button" class="cluster-chip" data-type="pattern">Pattern</button>
+      <button type="button" class="cluster-chip" data-type="change">Change</button>
+    </span>
+    <input type="search" id="clusters-search" placeholder="Filter name / symbol…" autocomplete="off" />
+    <button type="button" id="clusters-refresh" title="Reload from server">↻ refresh</button>
+    <button type="button" id="clusters-rebuild" title="Force a full rebuild">⟳ rebuild</button>
+    <div class="clusters-spacer"></div>
+    <span class="clusters-stat" id="clusters-stat">0 clusters</span>
+  </div>
+  <div class="clusters-body">
+    <div id="clusters-list">
+      <div id="clusters-empty" class="clusters-empty">
+        No clusters built yet. The first sweep runs automatically on daemon start —
+        click <b>⟳ rebuild</b> to trigger one now.
+      </div>
+    </div>
+    <div id="cluster-detail">
+      <div class="cluster-detail-empty">Select a cluster on the left.</div>
+    </div>
   </div>
 </div>
 
@@ -2505,5 +2598,6 @@ connect();
 setInterval(fetchStatus, 15000);
 </script>
 <script src="/dashboard/ops.js"></script>
+<script src="/dashboard/clusters.js"></script>
 </body>
 </html>

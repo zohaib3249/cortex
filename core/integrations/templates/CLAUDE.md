@@ -16,6 +16,9 @@ For every action, use the **highest tier** that can answer. Only fall back if th
 | Search for anything in the codebase | `search_codebase` or `search` | `Bash: grep` |
 | Understand project structure | `get_repo_overview(budget=5000)` | `Bash: ls` |
 | Callers / blast radius | `find_symbol_usages` | `search_codebase("Name")` |
+| Full blast radius (one call) | `check_impact(symbol="Name")` | `find_symbol_usages` + `trace_symbol_calls` |
+| "How is this pattern done here?" | `get_pattern("service_layer" \| "viewset_layer" \| …)` | `search` with `base_class=` |
+| What's the feature this touches? | `find_clusters(member_contains="…")` → `get_cluster(<id>)` | Read 5 files manually |
 | Lint / type errors after any edit | `get_code_issues` | **no fallback — required** |
 | Trace request end-to-end | `trace_request_flow` / `trace_symbol_calls` | Read handler file |
 | Duplicate check before adding anything | `find_symbol` + `search_codebase` | **no skipping** |

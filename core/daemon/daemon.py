@@ -57,6 +57,7 @@ class CortexDaemon:
             await self._init_watcher()
             await self._init_http()
             await self._init_mcp()
+            await self._init_clusters()
 
             http_port = getattr(self, "_http_port", self.config.daemon.port)
             logger.info("cortexd ready — dashboard: http://localhost:%s", http_port)
@@ -117,6 +118,8 @@ class CortexDaemon:
     async def _init_http(self) -> None:
         from core.http.http_server import HttpServer
         from core.http.port_check import find_bindable_port
+        from core.daemon.pid_port import update_toml_port
+        from pathlib import Path
 
         port, status = find_bindable_port(self.config.daemon.port)
         self._http_port = port
@@ -126,6 +129,26 @@ class CortexDaemon:
                 self.config.daemon.port,
                 port,
             )
+            # Persist the actual bound port to THIS project's cortex.toml.
+            # Each project owns its own toml, so the rewrite is scoped —
+            # subsequent `cortex status` reads the toml and gets the right
+            # answer without probing or PID lookups.
+            if self.config.config_path:
+                try:
+                    if update_toml_port(Path(self.config.config_path), port):
+                        logger.info(
+                            "wrote actual port %s back to %s",
+                            port, self.config.config_path,
+                        )
+                        # Keep the live config in sync too — anything that
+                        # reads self.config.daemon.port after this point
+                        # (e.g. dashboard URL log line) sees the real port.
+                        self.config.daemon.port = port
+                except Exception as e:
+                    logger.warning(
+                        "could not persist port to %s: %s",
+                        self.config.config_path, e,
+                    )
 
         self._http_server = HttpServer(
             port=port,
@@ -176,9 +199,81 @@ class CortexDaemon:
             graph_engine=self._graph_engine,
             repo_path=self.config.repo_path,
             project_name=self.config.project_name,
+            config=self.config,
         )
         self.shutdown.register("mcp", self._mcp_server)
         logger.info("mcp server ready")
+
+    async def _init_clusters(self) -> None:
+        """Start the cluster worker if `[clusters] enabled = true`.
+
+        Kicks off a one-time full sweep in the background, then subscribes
+        the worker to SYMBOLS_UPDATED events for incremental rebuilds.
+        """
+        if not self.config.clusters.enabled:
+            logger.info("clusters disabled (cortex.toml) — worker not started")
+            return
+
+        from core.clusters.orchestrator import ClusterOrchestrator
+        from core.clusters.worker import ClusterWorker
+        from core.http.event_bus import get_bus
+
+        self._cluster_orchestrator = ClusterOrchestrator(
+            storage=self._storage_manager,
+            graph=self._graph_engine,
+            config=self.config,
+        )
+        # Let the HTTP server expose POST /api/clusters/rebuild for the dashboard.
+        if self._http_server is not None:
+            self._http_server.set_cluster_orchestrator(self._cluster_orchestrator)
+        self._cluster_worker = ClusterWorker()
+        self._cluster_worker.set_rebuilder(
+            lambda path, reason: self._cluster_orchestrator.rebuild_for_file(path)
+        )
+        self._cluster_worker.start()
+
+        # Subscribe to SYMBOLS_UPDATED. We use the bus queue here, not
+        # FILE_CHANGED — diff already happened, no point firing for typos.
+        bus = get_bus()
+        queue = bus.subscribe()
+
+        async def _consume():
+            try:
+                while True:
+                    event = await queue.get()
+                    if event.type == "SYMBOLS_UPDATED":
+                        file_path = (event.data or {}).get("file")
+                        if file_path:
+                            await self._cluster_worker.submit(file_path)
+                    elif event.type == "REINDEX_DONE":
+                        # Full reindex completed → do a full cluster sweep.
+                        # Offload to the cluster worker pool so the bus
+                        # consumer doesn't block on it.
+                        self._cluster_worker._pool.submit(
+                            self._cluster_orchestrator.rebuild_all
+                        )
+            except asyncio.CancelledError:
+                pass
+            finally:
+                bus.unsubscribe(queue)
+
+        self._cluster_consumer_task = asyncio.create_task(
+            _consume(), name="cortex-clusters-consume"
+        )
+
+        # First-boot full sweep. Runs in the worker pool so the daemon's
+        # startup chain doesn't wait on it.
+        loop = asyncio.get_running_loop()
+
+        def _do_initial_sweep():
+            try:
+                self._cluster_orchestrator.rebuild_all()
+            except Exception as e:
+                logger.error("initial cluster sweep failed: %s", e, exc_info=True)
+
+        # Use the worker's pool so the sweep is serialized with partial updates.
+        self._cluster_worker._pool.submit(_do_initial_sweep)
+        logger.info("cluster engine started (initial sweep dispatched)")
 
     def get_mcp_server(self):
         return self._mcp_server

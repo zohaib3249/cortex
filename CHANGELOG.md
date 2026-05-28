@@ -4,7 +4,46 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added — Cluster Engine
+
+- **Execution clusters** — Cortex now groups related symbols into named feature clusters (`POST /api/users/`, `serve (cli)`, `install_agent`, …) so agents can pull the whole story of a feature in one MCP call instead of stitching together 5–10 `find_symbol` / `find_symbol_usages` calls. Three seed sources covered:
+  - URL / COMPONENT nodes (web apps — Django, Next.js, FastAPI).
+  - **Decorator-driven** entry points read from the methods table: `@click.command`, `@shared_task` / `@app.task`, `@receiver`, Flask `app.route`, FastAPI `router.*`, pytest `@hookimpl`. Each yields a labelled seed like `"serve (cli)"`.
+  - **Orphan roots** — exec nodes with no incoming `calls` edge (the natural roots of the call graph). Capped at 200 to bound noise.
+- **Pattern clusters** (opt-in via `[clusters] pattern = true`) — one cluster per (pattern × framework) using the same `patterns.json` manifest that powers `get_pattern`. Reuses the existing `SymbolRepository.deep_search` filters; no new analysis layer.
+- **Change clusters** (opt-in via `[clusters] change = true` AND `cortex clusters analyze-git`) — git co-change grouping via streaming `git log` with union-find on edges above a co-change threshold. Strictly opt-in; never runs from the watcher event loop.
+- **`[clusters]` config section** in `cortex.toml` — `enabled = true` by default; `execution = true`, `pattern = false`, `change = false`. Per-clusterer toggles + `git_history_days` knob.
+- **Single-worker pipeline** — `ClusterWorker` consumes `SYMBOLS_UPDATED` / `REINDEX_DONE` events via a private `asyncio.Queue(maxsize=500)` with 2-second per-file debounce, offloads CPU work to a dedicated `ThreadPoolExecutor(max_workers=1)`. Cluster rebuilds never block the watcher hot path.
+- **`CLUSTERS_REBUILT` + `CLUSTER_UPDATED` events** on the existing bus, per-cluster rate-limited to 1 publish per 5 s so the dashboard's 100-slot subscriber queue stays safe.
+- **2-member-minimum filter** in the orchestrator — single-symbol "clusters" (e.g. an interface stub with no callers) don't pollute the cluster store.
+
+### Added — Cluster query surface
+
+- **3 new MCP tools**: `find_clusters(type?, framework?, member_contains?, limit=20)`, `get_cluster(id)`, `get_cluster_members(id, role?)`. Empty installs return `[]` gracefully.
+- **`get_related_clusters(symbol, limit=20)`** — clusters containing the symbol + clusters sharing members with them. Two-stage SQL on `cluster_members`; no graph traversal.
+- **4 new HTTP endpoints**: `GET /api/clusters`, `GET /api/clusters/{id}`, `GET /api/clusters/{id}/graph` (mini-graph restricted to cluster members), `POST /api/clusters/rebuild` (dashboard rebuild button).
+- **Dashboard Clusters tab** — new top-level tab next to Dashboard / Feed / Logs / Operations. Three-pane layout: filter chips (`All / Execution / Pattern / Change`) + free-text search + ⟳ rebuild button on the left; selected cluster's header + member table on the right. Live updates: subscribes to `CLUSTERS_REBUILT` / `CLUSTER_UPDATED` over the WebSocket, pulses affected rows.
+
+### Added — Redundancy Engine
+
+- **`check_impact(symbol, file?, depth=3)`** MCP tool — composes `find_symbol_usages` + `trace_symbol_calls` + `find_dependencies` + `get_graph_neighbors` into one trimmed payload (`{symbol, signature, direct_callers, indirect_callers, imports_from, imported_by, graph_neighbors, risk_level}`) capped at 30 rows per list. Replaces 4 round-trips with 1; ~500 tokens vs ~2000.
+- **`get_pattern(pattern_name)`** MCP tool — reads `core/clusters/patterns.json` (5 patterns: `viewset_layer`, `service_layer`, `celery_task`, `next_app_route`, `dependency_injection`) and pulls **3 real examples from the live codebase** via existing `deep_search`. Tells the agent "here's how `*Service` is structured in *this* repo", not training-data patterns.
+- **`[redundancy] enabled = true`** in `cortex.toml` by default. Flag exists as emergency-disable; flipping it false unregisters both tools.
+- **Sharpened agent-rules templates** (`core/integrations/templates/AGENT_RULES.md`, `CLAUDE.md`) — the dedupe gate now has explicit `STOP if match` rules, a worked example walking through `find_clusters → find_symbol → check_impact → get_pattern`, and an expanded "what counts as redundant" list (second `*Service` / `*Manager` / `utils.py`, etc.).
+
+### Added — Schema + storage
+
+- **`clusters` + `cluster_members` SQLite tables** with indexes on type, entry_point, file, symbol. Migration runner bumps `schema_version` 1→2 on existing installs; fresh installs apply both schemas in one shot.
+- **`core/storage/schema/migrations.py`** — idempotent, numbered migration steps. Re-running on an already-current DB is a cheap version check + no-op.
+- **`ClusterRepository`** mirrors `SymbolRepository`'s shape exactly: raw SQL via `_db.execute`, `begin_batch()` / `end_batch()` for bulk writes, plain dataclasses (`Cluster`, `ClusterMember` in `core/clusters/cluster_models.py`) as return shapes — NOT ORM models. Codebase storage style stays consistent (invariant #7 in the plan).
+
+### Fixed — multi-project port handling
+
+- **`cortex serve` now spawns its own dashboard** even when another cortex daemon owns the preferred port. Previously `resolve_listen_port` returned `cortex_running` for *any* cortex on the preferred port, including another project's daemon — so `cortex serve` skipped HTTP startup entirely and the user never saw their dashboard. Now identity-checks `repo_path` and falls back to a free port on mismatch.
+- **Port writeback to `cortex.toml`** — when either `cortex start` or `cortex serve --with-http` has to fall back to a non-configured port, the daemon writes the actual bound port back into THIS project's `cortex.toml [daemon] port`. Subsequent `cortex status` reads the toml and trusts it — no more port probing, lsof, or PID gymnastics.
+- **`cortex status` rewritten** to trust the toml + verify identity via `/api/status.repo_path` matching `cfg.repo_path`. New outcomes: (a) running for our repo → full report, (b) port in use by another cortex project → names the foreign project and suggests `cortex start`, (c) not running → tells the user where the dashboard would be.
+- **`cortex status` shows inactive available skills** in a second table below the active-skills table, with `cortex skills add <name>` hint.
+- **`HttpServer.__init__` regression fix** — Phase-2 work had accidentally moved `self._app` / `self._server` initialization into `set_cluster_orchestrator()`, which `cortex serve` never calls. Result: `AttributeError` on `run()` / `stop()` during serve. Moved the three lines back to `__init__`.
 
 ## [0.0.7] — 2026-05-27
 

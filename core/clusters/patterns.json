@@ -1,0 +1,32 @@
+{
+  "viewset_layer": {
+    "framework": "django",
+    "description": "DRF ModelViewSet / ViewSet — declarative CRUD with queryset + serializer_class.",
+    "base_class_contains": "ViewSet",
+    "search": {"kind": "class", "base_class": "ViewSet"}
+  },
+  "service_layer": {
+    "framework": null,
+    "description": "Plain *Service classes orchestrating business logic; constructor-injected repositories.",
+    "name_suffix": "Service",
+    "search": {"kind": "class", "query": "Service"}
+  },
+  "celery_task": {
+    "framework": "celery",
+    "description": "@shared_task / @app.task decorated functions queued via Celery.",
+    "decorator_contains": "task",
+    "search": {"kind": "function", "decorator": "task"}
+  },
+  "next_app_route": {
+    "framework": "nextjs",
+    "description": "Next.js App-router page.tsx / route.ts under app/.",
+    "file_pattern": "app/**/page.tsx",
+    "search": {"path_filter": "/app/", "language": "typescript"}
+  },
+  "dependency_injection": {
+    "framework": null,
+    "description": "Class that takes its collaborators in __init__ — preferred extension point over inheritance.",
+    "has_init_arg": "self",
+    "search": {"kind": "method", "has_arg": "self"}
+  }
+}

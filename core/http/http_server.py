@@ -76,12 +76,14 @@ class HttpServer:
         watcher_ignore: list[str] | None = None,
         active_skills: list[str] | None = None,
         config_path: Path | None = None,
+        cluster_orchestrator=None,
     ):
         self._preferred_port = port
         self._port = port
         self._storage = storage
         self._skill_loader = skill_loader
         self._graph = graph_engine
+        self._cluster_orchestrator = cluster_orchestrator
         self._repo_path = Path(repo_path).resolve() if repo_path else Path()
         self._project_name = project_name
         self._watcher_ignore = watcher_ignore or []
@@ -99,9 +101,17 @@ class HttpServer:
             watcher_ignore=self._watcher_ignore,
             active_skills=self._active_skills,
         )
+        # Initialize HTTP plumbing now so `run()` / `stop()` work whether or
+        # not `set_cluster_orchestrator` is ever called (cortex serve doesn't
+        # call it; cortex start does).
         self._server: uvicorn.Server | None = None
         self._app = self._build_app()
         self._start_time = time.time()
+
+    def set_cluster_orchestrator(self, orchestrator) -> None:
+        """Daemon calls this after _init_clusters() runs, since clusters
+        start AFTER http in the boot sequence."""
+        self._cluster_orchestrator = orchestrator
 
     def _tool_registry(self):
         return build_tool_registry(
@@ -286,6 +296,112 @@ class HttpServer:
         @app.get("/api/skills")
         async def skills():
             return self._skill_loader.get_skill_status()
+
+        # ── clusters ─────────────────────────────────────────────────
+        @app.get("/api/clusters")
+        async def list_clusters(
+            type: str | None = None,
+            framework: str | None = None,
+            member_contains: str | None = None,
+            limit: int = 200,
+        ):
+            """List clusters (headers only). Empty list when the cluster
+            engine is disabled or hasn't built anything yet."""
+            repo = getattr(self._storage, "clusters", None)
+            if repo is None:
+                return {"clusters": []}
+            cap = min(max(limit, 1), 500)
+            clusters = repo.list(
+                type=type,
+                framework=framework,
+                member_contains=member_contains,
+                limit=cap,
+            )
+            return {
+                "clusters": [
+                    {
+                        "id": c.id,
+                        "name": c.name,
+                        "type": c.type,
+                        "framework": c.framework,
+                        "cohesion_score": c.cohesion_score,
+                        "entry_point": c.entry_point,
+                        "last_updated": c.last_updated,
+                        "member_count": c.member_count,
+                    }
+                    for c in clusters
+                ],
+            }
+
+        @app.get("/api/clusters/{cluster_id}")
+        async def get_cluster_route(cluster_id: int):
+            """Header + full member list for one cluster."""
+            repo = getattr(self._storage, "clusters", None)
+            if repo is None:
+                return {"error": "cluster engine disabled"}
+            cluster = repo.get(cluster_id, with_members=True)
+            if cluster is None:
+                return {"error": f"cluster {cluster_id} not found"}
+            return {
+                "id": cluster.id,
+                "name": cluster.name,
+                "type": cluster.type,
+                "framework": cluster.framework,
+                "cohesion_score": cluster.cohesion_score,
+                "entry_point": cluster.entry_point,
+                "last_updated": cluster.last_updated,
+                "member_count": cluster.member_count,
+                "members": [
+                    {"symbol": m.symbol, "file": m.file, "role": m.role}
+                    for m in cluster.members
+                ],
+            }
+
+        @app.get("/api/clusters/{cluster_id}/graph")
+        async def cluster_graph(cluster_id: int):
+            """Mini-graph for a cluster: nodes are its members, edges are
+            pulled from the in-memory graph restricted to those members.
+            Used by the dashboard Clusters tab right pane."""
+            repo = getattr(self._storage, "clusters", None)
+            if repo is None or self._graph is None:
+                return {"nodes": [], "edges": []}
+            cluster = repo.get(cluster_id, with_members=True)
+            if cluster is None:
+                return {"nodes": [], "edges": []}
+
+            # Build a map from (symbol, file) → graph node id so we can
+            # match edges. Members carry symbol+file; we use that to find
+            # nodes in graph storage by label/file match.
+            gs = self._graph._storage
+            wanted_keys = {(m.symbol, m.file) for m in cluster.members}
+            node_ids: dict[str, dict] = {}
+            for node in gs.all_nodes():
+                ntype = node.type.value if hasattr(node.type, "value") else node.type
+                if (node.label, node.file) in wanted_keys or node.id == cluster.entry_point:
+                    node_ids[node.id] = {
+                        "id": node.id, "type": ntype, "label": node.label,
+                        "file": node.file, "line": node.line,
+                    }
+            edges = []
+            for edge in gs.all_edges():
+                if edge.from_id in node_ids and edge.to_id in node_ids:
+                    etype = edge.type.value if hasattr(edge.type, "value") else edge.type
+                    edges.append({"from": edge.from_id, "to": edge.to_id, "type": etype})
+            return {"nodes": list(node_ids.values()), "edges": edges}
+
+        @app.post("/api/clusters/rebuild")
+        async def rebuild_clusters():
+            """One-shot full rebuild. Surfaced by the dashboard empty
+            state button. Returns immediately; events stream over /ws."""
+            # The daemon owns the orchestrator. We look it up via a thin
+            # accessor on `self` so tests / serve mode can opt out cleanly.
+            orch = getattr(self, "_cluster_orchestrator", None)
+            if orch is None:
+                return {"error": "cluster engine not running"}
+            import asyncio
+            loop = asyncio.get_running_loop()
+            loop.run_in_executor(None, orch.rebuild_all)
+            return {"status": "rebuild dispatched"}
 
         @app.get("/api/logs")
         async def logs(limit: int = 200):

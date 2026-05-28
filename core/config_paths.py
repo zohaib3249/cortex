@@ -134,4 +134,14 @@ semantic_fallback    = true
 
 [mcp]
 transport = "stdio"
+
+[clusters]
+enabled = true
+execution = true
+pattern = false
+change = false
+git_history_days = 90
+
+[redundancy]
+enabled = true
 '''

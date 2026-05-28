@@ -1,0 +1,212 @@
+"""Cluster orchestrator — coordinates clusterers, persistence, and events.
+
+Two entry points:
+  - rebuild_all(): full sweep, used at daemon start and after a full reindex.
+  - rebuild_for_file(file_path): incremental, called by the worker on
+    SYMBOLS_UPDATED. Re-evaluates only clusters touching that file.
+
+Both paths batch ClusterRepository writes via begin_batch/end_batch so the
+SQLite RLock is held for one bounded period.
+
+Cluster type registration is config-aware: we instantiate only the
+clusterers enabled in `cortex.toml [clusters]`.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import defaultdict
+
+from core.clusters.cluster_models import Cluster, ClusterType
+from core.clusters.clusterers.base import Clusterer
+from core.clusters.clusterers.execution_clusterer import ExecutionClusterer
+from core.clusters.clusterers.pattern_clusterer import PatternClusterer
+from core.clusters.clusterers.change_clusterer import ChangeClusterer
+from core.clusters.events import CLUSTERS_REBUILT, CLUSTER_UPDATED
+from core.http.event_bus import get_bus
+
+logger = logging.getLogger(__name__)
+
+# Rate-limit per-cluster updates so we never flood the bus.
+_PUBLISH_INTERVAL_S = 5.0
+
+
+class ClusterOrchestrator:
+    def __init__(self, *, storage, graph, config):
+        self._storage = storage
+        self._graph = graph
+        self._config = config
+        self._last_publish: dict[int, float] = {}
+        self._clusterers: list[Clusterer] = self._build_clusterers()
+
+    def _build_clusterers(self) -> list[Clusterer]:
+        cfg = self._config.clusters
+        out: list[Clusterer] = []
+        if cfg.execution:
+            # Pass storage so the clusterer can pull decorator-driven seeds
+            # (click commands, celery tasks, signal receivers, …) in addition
+            # to URL/COMPONENT graph nodes.
+            out.append(ExecutionClusterer(self._graph, storage=self._storage))
+        if cfg.pattern:
+            out.append(PatternClusterer(self._storage))
+        if cfg.change:
+            # repo_path comes from the global CortexConfig, not [clusters].
+            repo_path = getattr(self._config, "repo_path", ".")
+            out.append(ChangeClusterer(
+                str(repo_path),
+                since_days=cfg.git_history_days,
+            ))
+        return out
+
+    # ── full sweep ─────────────────────────────────────────────────────
+
+    def rebuild_all(self) -> dict:
+        """Wipe and rebuild every cluster of every enabled type.
+        Returns a stats dict for logging / event payload."""
+        started = time.monotonic()
+        repo = self._storage.clusters
+        type_breakdown: dict[str, int] = defaultdict(int)
+        total = 0
+
+        repo.begin_batch()
+        try:
+            for clusterer in self._clusterers:
+                wiped = repo.delete_all_of_type(clusterer.cluster_type)
+                logger.info(
+                    "rebuilding type=%s (wiped %d stale)", clusterer.cluster_type, wiped
+                )
+                for seed in clusterer.seeds():
+                    try:
+                        cluster = clusterer.build(seed)
+                    except Exception as e:
+                        logger.warning("clusterer %s seed %s failed: %s",
+                                       clusterer.cluster_type, seed.name, e)
+                        continue
+                    # A "cluster of one" is just a symbol — not worth storing.
+                    # Cuts the orphan-root noise without losing real flows.
+                    if len(cluster.members) < 2:
+                        continue
+                    cluster.cohesion_score = _cohesion_score(cluster)
+                    repo.upsert(cluster)
+                    type_breakdown[clusterer.cluster_type] += 1
+                    total += 1
+        finally:
+            repo.end_batch()
+
+        duration_ms = int((time.monotonic() - started) * 1000)
+        logger.info(
+            "cluster sweep complete: total=%d types=%s duration_ms=%d",
+            total, dict(type_breakdown), duration_ms,
+        )
+        payload = {
+            "count": total,
+            "type_breakdown": dict(type_breakdown),
+            "duration_ms": duration_ms,
+        }
+        try:
+            get_bus().publish(CLUSTERS_REBUILT, payload)
+        except Exception as e:
+            logger.debug("CLUSTERS_REBUILT publish failed: %s", e)
+        return payload
+
+    # ── incremental ────────────────────────────────────────────────────
+
+    def rebuild_for_file(self, file_path: str) -> int:
+        """Re-evaluate clusters touching `file_path`. Returns count of
+        clusters updated."""
+        repo = self._storage.clusters
+        affected_ids = repo.clusters_touching_file(file_path)
+        if not affected_ids:
+            # File is in no cluster yet. We don't expand here in Phase 1 —
+            # a new entry-point-bearing file will be picked up by the next
+            # full sweep (or by an explicit `cortex clusters rebuild`).
+            return 0
+
+        updated = 0
+        repo.begin_batch()
+        try:
+            for cid in affected_ids:
+                old = repo.get(cid, with_members=False)
+                if old is None or old.entry_point is None:
+                    continue
+                clusterer = self._clusterer_for(old.type)
+                if clusterer is None:
+                    continue
+                # Re-expand using the stored entry point. Construct a Seed
+                # with the previous name/framework so the rebuild is stable.
+                from core.clusters.clusterers.base import Seed
+                seed = Seed(
+                    name=old.name,
+                    entry_node_id=old.entry_point,
+                    framework=old.framework,
+                )
+                rebuilt = clusterer.build(seed)
+                if not rebuilt.members:
+                    # Entry point no longer reaches anything (file deleted etc.)
+                    repo.delete(cid)
+                    self._publish_update(cid, old.name, old.type, 0)
+                    updated += 1
+                    continue
+                rebuilt.id = cid
+                rebuilt.cohesion_score = _cohesion_score(rebuilt)
+                repo.upsert(rebuilt)
+                self._publish_update(cid, rebuilt.name, rebuilt.type, len(rebuilt.members))
+                updated += 1
+        finally:
+            repo.end_batch()
+        return updated
+
+    def _clusterer_for(self, cluster_type: str) -> Clusterer | None:
+        for c in self._clusterers:
+            if c.cluster_type == cluster_type:
+                return c
+        return None
+
+    def _publish_update(self, cid: int, name: str, type_: str, member_count: int) -> None:
+        """Rate-limited per-cluster publish."""
+        now = time.monotonic()
+        last = self._last_publish.get(cid, 0.0)
+        if (now - last) < _PUBLISH_INTERVAL_S:
+            return
+        self._last_publish[cid] = now
+        try:
+            get_bus().publish(CLUSTER_UPDATED, {
+                "id": cid, "name": name, "type": type_, "member_count": member_count,
+            })
+        except Exception as e:
+            logger.debug("CLUSTER_UPDATED publish failed: %s", e)
+
+
+# ── helpers ────────────────────────────────────────────────────────────
+
+
+def _cohesion_score(cluster: Cluster) -> float:
+    """Deterministic cohesion: fraction of members in the dominant top-dir.
+
+    Definition: pick the top-level directory under repo root that the most
+    members live in; score = that count / total members. Range [0, 1].
+    No ML, no thresholds, no I/O.
+    """
+    if not cluster.members:
+        return 0.0
+    counts: dict[str, int] = defaultdict(int)
+    for m in cluster.members:
+        top = _top_dir(m.file)
+        counts[top] += 1
+    dominant = max(counts.values())
+    return round(dominant / len(cluster.members), 3)
+
+
+def _top_dir(path: str) -> str:
+    """Return the first significant directory of a path. We use the second
+    component when the path is absolute (skipping the leading /), and the
+    first component otherwise — a simple, stable bucket."""
+    if not path:
+        return ""
+    parts = [p for p in path.split("/") if p]
+    if not parts:
+        return ""
+    if path.startswith("/") and len(parts) >= 2:
+        return parts[1]
+    return parts[0]

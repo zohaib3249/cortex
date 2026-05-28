@@ -162,62 +162,119 @@ def stop(config):
 @main.command()
 @click.option("--config", default=None)
 def status(config):
-    """Show Cortex daemon status and statistics."""
-    import httpx
-    cfg = _load_config(config)
+    """Show Cortex daemon status and statistics.
 
-    # The daemon may have fallen back to a free port if the configured one was
-    # taken. Probe the configured port first, then the common fallbacks.
-    preferred = cfg.daemon.port
-    candidate_ports = [preferred] + [p for p in (preferred + 1, preferred + 2, 7070) if p != preferred]
+    Trusts cortex.toml as the source of truth: the daemon rewrites the
+    `[daemon] port` line on startup if it has to fall back to a free
+    port, so `cortex status` just reads the toml and probes that port.
+
+    Identity is verified by comparing `/api/status.repo_path` against
+    our `cfg.repo_path` — protects against another project's daemon
+    that happens to be on the same port.
+    """
+    import httpx
+    from core.daemon.pid import PidFile
+
+    cfg = _load_config(config)
+    port = cfg.daemon.port  # daemon writes the live port back into this
+    our_repo = str(Path(cfg.repo_path).resolve())
 
     data = None
-    live_port = None
-    for port in candidate_ports:
-        try:
-            r = httpx.get(f"http://localhost:{port}/api/status", timeout=2)
-            if r.status_code == 200:
-                data = r.json()
-                live_port = port
-                break
-        except Exception:
-            continue
+    identity_mismatch_owner = None  # repo_path of the foreign daemon, if any
+    try:
+        r = httpx.get(f"http://localhost:{port}/api/status", timeout=2)
+        if r.status_code == 200:
+            payload = r.json()
+            payload_repo = str(Path(payload.get("repo_path", "")).resolve())
+            if payload_repo == our_repo:
+                data = payload
+            else:
+                identity_mismatch_owner = payload.get("project_name") or payload_repo
+    except Exception:
+        pass
 
     if data is not None:
-        url = f"http://localhost:{live_port}"
-        console.print(f"[bold green]● cortexd running[/bold green]")
+        url = f"http://localhost:{port}"
+        console.print("[bold green]● cortexd running[/bold green]")
         console.print(f"  dashboard: [cyan]{url}[/cyan]")
-        if live_port != preferred:
-            console.print(
-                f"  [yellow]note:[/yellow] configured port was {preferred}, "
-                f"daemon fell back to {live_port}"
-            )
         console.print(f"  uptime:  {data.get('uptime_s', '?')}s")
         console.print(f"  project: {data.get('project_name', '?')}")
         console.print(f"  repo:    {data.get('repo_path', '?')}")
         console.print(f"  files:   {data.get('files', 0)}")
         console.print(f"  symbols: {data.get('symbols', 0)}")
-        console.print(f"  graph:   {data.get('graph_nodes', 0)} nodes, {data.get('graph_edges', 0)} edges")
-
+        console.print(
+            f"  graph:   {data.get('graph_nodes', 0)} nodes, "
+            f"{data.get('graph_edges', 0)} edges"
+        )
         skills = data.get("skills", [])
+        active_names = {s["name"] for s in skills}
         if skills:
             t = Table("Skill", "Version", "Healthy", "Tools")
             for s in skills:
-                t.add_row(s["name"], s["version"], "✓" if s["healthy"] else "✗", str(s["tools"]))
+                t.add_row(
+                    s["name"], s["version"],
+                    "✓" if s["healthy"] else "✗", str(s["tools"]),
+                )
             console.print(t)
+
+        # Second table: skills found on disk but NOT in [skills] active.
+        # Tells the user what they could turn on without scanning the folder.
+        try:
+            from core.init_setup import discover_skill_names
+            available = discover_skill_names()
+        except Exception:
+            available = []
+        inactive = [name for name in available if name not in active_names]
+        if inactive:
+            console.print(
+                f"\n[dim]Available but inactive — enable with "
+                f"[cyan]cortex skills add <name>[/cyan][/dim]"
+            )
+            t2 = Table("Skill", "Status")
+            for name in inactive:
+                t2.add_row(name, "[dim]not loaded[/dim]")
+            console.print(t2)
         return
 
-    from core.daemon.pid import PidFile
     pid_file = PidFile(cfg.daemon.pid_file)
+
+    if identity_mismatch_owner is not None:
+        # Another project's daemon is on the port our toml says we use.
+        # We can't reach OUR daemon from here without scanning ports —
+        # tell the user clearly so they know to run `cortex start` which
+        # will fall back to a free port and rewrite the toml.
+        console.print(
+            "[yellow]● port in use by another cortex project — not this one[/yellow]"
+        )
+        console.print(f"  other project:  [cyan]{identity_mismatch_owner}[/cyan]")
+        console.print(f"  this repo:      [cyan]{our_repo}[/cyan]")
+        console.print(f"  configured port: {port}")
+        if pid_file.is_running():
+            console.print(
+                f"  [yellow]but our PidFile says we ARE running (PID {pid_file.read()})[/yellow]"
+            )
+            console.print(
+                "  → likely the daemon couldn't write its port back. Run "
+                "[cyan]cortex stop && cortex start[/cyan] to refresh."
+            )
+        else:
+            console.print(
+                "  start ours with [cyan]cortex start[/cyan] — it will pick a "
+                "free port and rewrite cortex.toml accordingly."
+            )
+        return
+
     if pid_file.is_running():
         console.print("[yellow]cortexd running but HTTP not responding[/yellow]")
-        console.print(f"  expected dashboard: [cyan]http://localhost:{preferred}[/cyan]")
-    else:
-        console.print("[red]● cortexd not running[/red]")
-        console.print(
-            f"  start it with [cyan]cortex start[/cyan] — "
-            f"dashboard will be at [cyan]http://localhost:{preferred}[/cyan]"
-        )
+        console.print(f"  pid:     {pid_file.read()}")
+        console.print(f"  expected dashboard: [cyan]http://localhost:{port}[/cyan]")
+        return
+
+    console.print("[red]● cortexd not running[/red]")
+    console.print(
+        f"  start it with [cyan]cortex start[/cyan] — "
+        f"dashboard will be at [cyan]http://localhost:{port}[/cyan]"
+    )
 
 
 @main.command()
@@ -972,6 +1029,7 @@ def serve(config, with_http):
             graph_engine=graph,
             repo_path=cfg.repo_path,
             project_name=cfg.project_name,
+            config=cfg,
         )
 
         # File watcher — keeps the SQLite index in sync with disk while serving MCP.
@@ -995,10 +1053,13 @@ def serve(config, with_http):
         http_task: asyncio.Task | None = None
 
         if with_http:
-            port, port_status = resolve_listen_port(preferred)
+            port, port_status = resolve_listen_port(
+                preferred,
+                our_repo_path=str(cfg.repo_path),
+            )
             if port_status == "cortex_running":
                 logging.getLogger(__name__).info(
-                    "HTTP already running at http://127.0.0.1:%s (cortex start) — MCP only in this process",
+                    "HTTP already running at http://127.0.0.1:%s (our cortex start) — MCP only in this process",
                     port,
                 )
             else:
@@ -1008,6 +1069,23 @@ def serve(config, with_http):
                         preferred,
                         port,
                     )
+                    # Persist the actual bound port to this project's toml so
+                    # subsequent `cortex status` / `cortex start` agree (same
+                    # fix the daemon does in _init_http).
+                    if cfg.config_path:
+                        try:
+                            from core.daemon.pid_port import update_toml_port
+                            if update_toml_port(Path(cfg.config_path), port):
+                                logging.getLogger(__name__).info(
+                                    "wrote actual port %s back to %s",
+                                    port, cfg.config_path,
+                                )
+                                cfg.daemon.port = port
+                        except Exception as e:
+                            logging.getLogger(__name__).warning(
+                                "could not persist port to %s: %s",
+                                cfg.config_path, e,
+                            )
                 http_server = HttpServer(
                     port=port,
                     storage=storage,

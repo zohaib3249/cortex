@@ -73,11 +73,15 @@ class SqliteAdapter:
         return row is not None
 
     def _apply_schema_if_needed(self) -> None:
-        if self._schema_present():
-            return
-        schema = _SCHEMA_FILE.read_text(encoding="utf-8")
-        self._conn.executescript(schema)
-        self._conn.commit()
+        if not self._schema_present():
+            schema = _SCHEMA_FILE.read_text(encoding="utf-8")
+            self._conn.executescript(schema)
+            self._conn.commit()
+        # Always run the migration runner: it's a cheap version check on
+        # already-current DBs and the only way existing installs pick up
+        # new tables (see core/storage/schema/migrations.py).
+        from core.storage.schema import migrations
+        migrations.run(self._conn)
 
     @property
     def conn(self) -> sqlite3.Connection:

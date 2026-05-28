@@ -32,3 +32,18 @@ semantic_fallback    = true
 
 [mcp]
 transport = "stdio"
+
+# Cluster engine — deterministic groups of related symbols (execution flows,
+# patterns, co-change sets). On by default; flip enabled=false to disable.
+[clusters]
+enabled = true
+execution = true        # BFS from URLs / routes / tasks → "the user-registration flow"
+pattern = false         # ViewSet/Service-layer grouping (Phase 4)
+change = false          # git co-change grouping (Phase 4, opt-in + manual)
+git_history_days = 90
+
+# Redundancy prevention — composite MCP tools (check_impact, get_pattern)
+# that compose existing tools into one trimmed call. On by default; the
+# emergency disable removes the tools from the MCP tools/list.
+[redundancy]
+enabled = true

@@ -36,6 +36,30 @@ class McpConfig:
 
 
 @dataclass
+class ClustersConfig:
+    # Master switch — when off, the cluster worker never starts and no
+    # cluster events fire. Tables still exist; data goes stale.
+    enabled: bool = True
+    # Per-clusterer toggles. `execution` is the must-have; pattern + change
+    # are heavier and opt-in.
+    execution: bool = True
+    pattern: bool = False
+    change: bool = False
+    # How far back co-change clustering reads git history when `change`
+    # is enabled and `cortex clusters analyze-git` is invoked.
+    git_history_days: int = 90
+
+
+@dataclass
+class RedundancyConfig:
+    # When off, redundancy MCP tools (`check_impact`, `get_pattern`) are
+    # NOT registered with the MCP server. Existing agent rules referencing
+    # them will see a tool-not-found error — that's the emergency-disable
+    # contract documented in the plan.
+    enabled: bool = True
+
+
+@dataclass
 class CortexConfig:
     project_name: str = "unnamed"
     project_root: Path = field(default_factory=Path)
@@ -47,6 +71,8 @@ class CortexConfig:
     storage: StorageConfig = field(default_factory=StorageConfig)
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
     mcp: McpConfig = field(default_factory=McpConfig)
+    clusters: ClustersConfig = field(default_factory=ClustersConfig)
+    redundancy: RedundancyConfig = field(default_factory=RedundancyConfig)
 
 
 def _resolve_project_path(project_root: Path, value: str) -> Path:
@@ -75,6 +101,8 @@ def load_config(config_path: Path | None = None) -> CortexConfig:
     storage_raw = raw.get("storage", {})
     retrieval_raw = raw.get("retrieval", {})
     mcp_raw = raw.get("mcp", {})
+    clusters_raw = raw.get("clusters", {})
+    redundancy_raw = raw.get("redundancy", {})
 
     return CortexConfig(
         project_name=project.get("name", project_root.name),
@@ -102,5 +130,15 @@ def load_config(config_path: Path | None = None) -> CortexConfig:
         ),
         mcp=McpConfig(
             transport=mcp_raw.get("transport", "stdio"),
+        ),
+        clusters=ClustersConfig(
+            enabled=clusters_raw.get("enabled", True),
+            execution=clusters_raw.get("execution", True),
+            pattern=clusters_raw.get("pattern", False),
+            change=clusters_raw.get("change", False),
+            git_history_days=clusters_raw.get("git_history_days", 90),
+        ),
+        redundancy=RedundancyConfig(
+            enabled=redundancy_raw.get("enabled", True),
         ),
     )

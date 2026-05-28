@@ -21,12 +21,14 @@
       dashboard: document.getElementById('view-dashboard'),
       feed: document.getElementById('view-feed'),
       logs: document.getElementById('view-logs'),
+      clusters: document.getElementById('view-clusters'),
       operations: document.getElementById('view-operations'),
     };
     const buttons = {
       dashboard: document.getElementById('nav-dashboard'),
       feed: document.getElementById('nav-feed'),
       logs: document.getElementById('nav-logs'),
+      clusters: document.getElementById('nav-clusters'),
       operations: document.getElementById('nav-operations'),
     };
     for (const [key, el] of Object.entries(views)) {
@@ -42,11 +44,15 @@
     if (name === 'feed' && typeof window._rerenderFeed === 'function') {
       window._rerenderFeed();
     }
+    if (name === 'clusters' && typeof window.loadClusters === 'function') {
+      window.loadClusters();
+    }
   }
 
   document.getElementById('nav-dashboard')?.addEventListener('click', () => showView('dashboard'));
   document.getElementById('nav-feed')?.addEventListener('click', () => showView('feed'));
   document.getElementById('nav-logs')?.addEventListener('click', () => showView('logs'));
+  document.getElementById('nav-clusters')?.addEventListener('click', () => showView('clusters'));
   document.getElementById('nav-operations')?.addEventListener('click', () => showView('operations'));
 
   /* —— Reindex log —— */

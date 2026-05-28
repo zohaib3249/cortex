@@ -5,6 +5,8 @@ import sys
 from .compact import mcp_encode
 from .tool_registry import ToolRegistry
 from .core_tools import register_core_tools
+from .cluster_tools import register_cluster_tools
+from .redundancy_tools import register_redundancy_tools
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,7 @@ class McpServer:
         graph_engine=None,
         repo_path=None,
         project_name: str = "project",
+        config=None,
     ):
         self._storage = storage
         self._skill_loader = skill_loader
@@ -30,6 +33,7 @@ class McpServer:
         self._repo_path = repo_path
         self._project_name = project_name
         self._transport = transport
+        self._config = config
         self._registry = ToolRegistry()
         self._running = False
 
@@ -41,6 +45,8 @@ class McpServer:
             repo_path,
             project_name,
         )
+        register_cluster_tools(self._registry, storage)
+        register_redundancy_tools(self._registry, storage, graph_engine, config)
 
         for tool in skill_loader.get_all_tools():
             self._registry.register(tool)
@@ -54,6 +60,10 @@ class McpServer:
             self._skill_loader,
             self._repo_path,
             self._project_name,
+        )
+        register_cluster_tools(self._registry, self._storage)
+        register_redundancy_tools(
+            self._registry, self._storage, self._graph_engine, self._config
         )
         for tool in self._skill_loader.get_all_tools():
             self._registry.register(tool)
