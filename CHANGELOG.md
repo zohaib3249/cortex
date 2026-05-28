@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [1.0.2] — 2026-05-28
+
 ### Fixed
 
 - **Django `chain_builder` crashed in three more places** when fed restored-from-SQLite (dict-shaped) data: `_routes_for_viewset` (`a.methods`), `_resolve_include` (`child.view_name`, `router.viewset`, `router.prefix`), `_pattern_chain` (`pattern.view_name`), `_viewset_payload` (`vs.serializer_class`, `ser.model`, etc.), `build_api_chains` (`config.patterns`, `av.http_methods`, `fv.methods`), and `_index_configs_by_module` (`cfg.file`). All call sites now use the `_get` helper so dataclass and dict shapes work the same. Verified by replaying the live ecom skill blob — 394 chains built without error.
@@ -194,7 +198,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/zohaib3249/cortex/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/zohaib3249/cortex/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/zohaib3249/cortex/compare/v0.0.9...v1.0.0
 [0.0.9]: https://github.com/zohaib3249/cortex/compare/v0.0.8...v0.0.9
