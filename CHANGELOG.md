@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [1.0.0] — 2026-05-28
+
 ### Added — Hierarchical clusters
 
 - **Schema v3** (`core/storage/schema/v3_hierarchy_and_skills.sql`) — `clusters` gains `parent_id` / `level` / `kind`; idempotent migration applied on next startup via numbered migration runner. Existing v2 rows default `level='feature'` so prior installs upgrade cleanly.
@@ -174,7 +178,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.9...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/zohaib3249/cortex/compare/v0.0.9...v1.0.0
 [0.0.9]: https://github.com/zohaib3249/cortex/compare/v0.0.8...v0.0.9
 [0.0.8]: https://github.com/zohaib3249/cortex/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/zohaib3249/cortex/compare/v0.0.6...v0.0.7
