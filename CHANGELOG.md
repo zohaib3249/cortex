@@ -4,7 +4,18 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **`cortex serve` now runs the cluster engine** (worker + orchestrator + bus consumer + initial sweep), not just `cortex start`. Editors that spawn `cortex serve` for MCP (Cursor, Claude Code, …) now populate clusters automatically. Without this, hitting `POST /api/clusters/rebuild` returned `{"error": "cluster engine not running"}` — which is exactly what users saw on projects that only had `cortex serve` running.
+- **`cortex clusters` CLI subgroup** with four commands:
+  - `cortex clusters rebuild` — force a full rebuild for this project.
+  - `cortex clusters list [--type=…] [--limit=N]` — table view of clusters with member counts and cohesion.
+  - `cortex clusters info <id>` — full member list (role, symbol, file) for one cluster.
+  - `cortex clusters analyze-git [--since=Nd]` — one-shot co-change clustering from git history (requires `[clusters] change = true`).
+
+### Changed
+
+- **`cortex clusters` commands run in-process** against the project's SQLite + graph snapshot. They do NOT call the HTTP endpoint — the CLI already lives in the same Python process as the orchestrator; round-tripping through `localhost:7070` would add latency and a needless failure mode (CLI broken if daemon down). The HTTP endpoints exist for the dashboard's rebuild button, which has no in-process option. Both paths share the same `ClusterOrchestrator.rebuild_all()` underneath.
 
 ## [0.0.8] — 2026-05-28
 

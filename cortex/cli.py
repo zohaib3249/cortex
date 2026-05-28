@@ -557,6 +557,173 @@ def agents_sync(config):
 main.add_command(agents)
 
 
+# ── cluster commands ──────────────────────────────────────────────────
+
+
+@main.group("clusters")
+def clusters_group():
+    """Build and inspect Cortex clusters (execution / pattern / change).
+
+    All subcommands run in-process: open the project's SQLite + graph
+    snapshot directly. No HTTP, no running daemon required. The dashboard
+    has its own rebuild button that hits the HTTP API; the CLI does not
+    need to round-trip through it.
+    """
+
+
+def _open_cluster_storage(cfg):
+    """Open StorageManager for in-process CLI use. Returns the manager;
+    caller is responsible for calling .stop() in a finally."""
+    import asyncio
+    from core.storage.storage_manager import StorageManager
+    storage = StorageManager(cfg.storage)
+    asyncio.get_event_loop().run_until_complete(storage.initialize())
+    return storage
+
+
+@clusters_group.command("rebuild")
+@click.option("--config", default=None, help="Path to cortex.toml")
+def clusters_rebuild(config):
+    """Force a full cluster rebuild for this project (in-process)."""
+    cfg = _load_config(config)
+    _setup_logging("info")
+    if not cfg.clusters.enabled:
+        console.print("[red]clusters are disabled[/red] in cortex.toml")
+        raise SystemExit(1)
+
+    from core.graph.graph_engine import GraphEngine
+    from core.clusters.orchestrator import ClusterOrchestrator
+
+    storage = _open_cluster_storage(cfg)
+    graph = GraphEngine(cfg.storage)
+    graph.initialize()
+    try:
+        orch = ClusterOrchestrator(storage=storage, graph=graph, config=cfg)
+        stats = orch.rebuild_all()
+        console.print(
+            f"[green]rebuilt[/green] {stats['count']} clusters in "
+            f"{stats['duration_ms']}ms: {stats['type_breakdown']}"
+        )
+    finally:
+        storage.stop()
+
+
+@clusters_group.command("list")
+@click.option("--config", default=None)
+@click.option("--type", "cluster_type", default=None,
+              help="execution | pattern | change")
+@click.option("--limit", default=20, type=int)
+def clusters_list(config, cluster_type, limit):
+    """List clusters for this project (top N by recency, with member counts)."""
+    cfg = _load_config(config)
+    storage = _open_cluster_storage(cfg)
+    try:
+        clusters = storage.clusters.list(type=cluster_type, limit=limit)
+    finally:
+        storage.stop()
+
+    if not clusters:
+        console.print("[yellow]no clusters[/yellow] — run `cortex clusters rebuild`")
+        return
+    t = Table("ID", "Name", "Type", "Framework", "Members", "Cohesion")
+    for c in clusters:
+        t.add_row(
+            str(c.id),
+            c.name,
+            c.type,
+            c.framework or "-",
+            str(c.member_count),
+            f"{c.cohesion_score:.2f}",
+        )
+    console.print(t)
+
+
+@clusters_group.command("info")
+@click.argument("cluster_id", type=int)
+@click.option("--config", default=None)
+def clusters_info(cluster_id, config):
+    """Show full members of one cluster."""
+    cfg = _load_config(config)
+    storage = _open_cluster_storage(cfg)
+    try:
+        c = storage.clusters.get(cluster_id, with_members=True)
+    finally:
+        storage.stop()
+
+    if c is None:
+        console.print(f"[red]no cluster {cluster_id}[/red]")
+        raise SystemExit(1)
+
+    console.print(
+        f"[bold]{c.name}[/bold]  "
+        f"({c.type}, {c.framework or 'no framework'})"
+    )
+    console.print(
+        f"  members: {c.member_count}  cohesion: {c.cohesion_score:.2f}"
+    )
+    if c.entry_point:
+        console.print(f"  entry:   [cyan]{c.entry_point}[/cyan]")
+    t = Table("Role", "Symbol", "File")
+    for m in c.members:
+        t.add_row(m.role or "-", m.symbol, m.file)
+    console.print(t)
+
+
+@clusters_group.command("analyze-git")
+@click.option("--config", default=None)
+@click.option("--since", "since_days", default=90, type=int,
+              help="Days of git history to read (default 90)")
+def clusters_analyze_git(config, since_days):
+    """Build co-change clusters from git history (opt-in, off the watcher path).
+
+    Requires `[clusters] change = true` in cortex.toml.
+    """
+    cfg = _load_config(config)
+    _setup_logging("info")
+
+    if not cfg.clusters.change:
+        console.print(
+            "[yellow]change clusters are disabled[/yellow] — "
+            "set [clusters] change = true in cortex.toml to enable."
+        )
+        raise SystemExit(1)
+
+    from core.clusters.clusterers.change_clusterer import ChangeClusterer
+    from core.clusters.cluster_models import Cluster
+
+    storage = _open_cluster_storage(cfg)
+    try:
+        cc = ChangeClusterer(str(cfg.repo_path), since_days=since_days)
+        cc.analyze()
+        repo = storage.clusters
+        wiped = repo.delete_all_of_type("change")
+        repo.begin_batch()
+        try:
+            count = 0
+            for seed in cc.seeds():
+                members = cc.expand(seed)
+                if len(members) < 2:
+                    continue
+                cluster = Cluster(
+                    id=None, name=seed.name, type="change",
+                    framework=None, entry_point=seed.entry_node_id,
+                    members=members,
+                )
+                repo.upsert(cluster)
+                count += 1
+        finally:
+            repo.end_batch()
+        console.print(
+            f"[green]rebuilt change clusters[/green] — "
+            f"wiped {wiped} stale, wrote {count} new (since={since_days}d)"
+        )
+    finally:
+        storage.stop()
+
+
+main.add_command(clusters_group)
+
+
 @main.command("find-symbol")
 @click.argument("name")
 @click.option("--config", default=None)
@@ -1099,6 +1266,61 @@ def serve(config, with_http):
                 )
                 http_task = asyncio.create_task(http_server.run(), name="cortex-http")
 
+        # ── cluster engine (same wiring as daemon._init_clusters) ──────────
+        # Without this, cortex serve runs without any cluster engine, so
+        # POST /api/clusters/rebuild returns "cluster engine not running"
+        # and clusters never populate when the editor's MCP is the only
+        # process talking to this project.
+        cluster_orchestrator = None
+        cluster_worker = None
+        cluster_consumer_task: asyncio.Task | None = None
+        if cfg.clusters.enabled:
+            from core.clusters.orchestrator import ClusterOrchestrator
+            from core.clusters.worker import ClusterWorker
+            from core.http.event_bus import get_bus
+
+            cluster_orchestrator = ClusterOrchestrator(
+                storage=storage, graph=graph, config=cfg,
+            )
+            if http_server is not None:
+                http_server.set_cluster_orchestrator(cluster_orchestrator)
+            cluster_worker = ClusterWorker()
+            cluster_worker.set_rebuilder(
+                lambda path, reason: cluster_orchestrator.rebuild_for_file(path)
+            )
+            cluster_worker.start()
+
+            bus = get_bus()
+            cluster_queue = bus.subscribe()
+
+            async def _consume_cluster_events():
+                try:
+                    while True:
+                        event = await cluster_queue.get()
+                        if event.type == "SYMBOLS_UPDATED":
+                            fp = (event.data or {}).get("file")
+                            if fp:
+                                await cluster_worker.submit(fp)
+                        elif event.type == "REINDEX_DONE":
+                            cluster_worker._pool.submit(cluster_orchestrator.rebuild_all)
+                except asyncio.CancelledError:
+                    pass
+                finally:
+                    bus.unsubscribe(cluster_queue)
+
+            cluster_consumer_task = asyncio.create_task(
+                _consume_cluster_events(), name="cortex-clusters-consume",
+            )
+
+            # First-boot sweep: run once in the cluster worker pool so the
+            # serve event loop isn't blocked. If a daemon already serves
+            # this repo via `cortex start`, this is still safe — both
+            # writers go through the same SQLite RLock.
+            cluster_worker._pool.submit(cluster_orchestrator.rebuild_all)
+            logging.getLogger(__name__).info(
+                "cluster engine started in cortex serve (initial sweep dispatched)"
+            )
+
         async def on_config_change() -> None:
             # Fires on edits to cortex.toml OR cortexignore (both are polled
             # by core.config_reload.watch_project_config).
@@ -1119,6 +1341,12 @@ def serve(config, with_http):
             watcher.stop()
             with contextlib.suppress(asyncio.CancelledError):
                 await watcher_task
+            if cluster_consumer_task is not None:
+                cluster_consumer_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await cluster_consumer_task
+            if cluster_worker is not None:
+                await cluster_worker.stop()
             if http_server is not None:
                 http_server.stop()
             if http_task is not None:
