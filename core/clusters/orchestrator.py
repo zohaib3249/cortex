@@ -33,12 +33,57 @@ _PUBLISH_INTERVAL_S = 5.0
 
 
 class ClusterOrchestrator:
-    def __init__(self, *, storage, graph, config):
+    def __init__(self, *, storage, graph, config, skill_loader=None):
         self._storage = storage
         self._graph = graph
         self._config = config
+        self._skill_loader = skill_loader
         self._last_publish: dict[int, float] = {}
         self._clusterers: list[Clusterer] = self._build_clusterers()
+
+    def _hydrate_graph_from_skills(self) -> None:
+        """Re-emit URL / COMPONENT / class-API nodes from each skill's
+        persisted state before a sweep. Defensive: covers the case where
+        a recent `cortex reindex` called `graph.reset_for_reindex()` and
+        the skill pass either didn't run or didn't finish before this
+        rebuild started.
+
+        Skip if the graph already has URL/COMPONENT nodes — the skills
+        already replayed (typically at skill_loader.load_all() time) so
+        we don't pay the cost twice.
+
+        Each skill exposes `_replay_persisted_to_graph()` (Django + Next.js
+        today) — best-effort; skills without the method are silently
+        skipped, exceptions are caught and logged.
+        """
+        if self._skill_loader is None:
+            return
+        # Cheap pre-check — if URL or COMPONENT nodes already exist, the
+        # skill replays already ran and we don't need to re-fire them.
+        try:
+            for n in self._graph._storage.all_nodes():
+                t = n.type.value if hasattr(n.type, "value") else n.type
+                if t in ("url", "component"):
+                    return
+        except Exception:
+            pass
+
+        registry = getattr(self._skill_loader, "registry", None)
+        if registry is None:
+            return
+        try:
+            skills = list(registry.all())
+        except Exception:
+            return
+        for skill in skills:
+            fn = getattr(skill, "_replay_persisted_to_graph", None)
+            if not callable(fn):
+                continue
+            try:
+                fn()
+            except Exception as e:
+                name = getattr(skill, "name", skill.__class__.__name__)
+                logger.debug("skill %s replay failed: %s", name, e)
 
     def _build_clusterers(self) -> list[Clusterer]:
         cfg = self._config.clusters
@@ -65,6 +110,17 @@ class ClusterOrchestrator:
         """Wipe and rebuild every cluster of every enabled type.
         Returns a stats dict for logging / event payload."""
         started = time.monotonic()
+        # Hydrate the graph from skill JSON first. Cheap, idempotent, and
+        # catches the post-reindex case where reset_for_reindex() cleared
+        # URL/COMPONENT nodes that only get re-added by skill enrichers.
+        self._hydrate_graph_from_skills()
+        # Persist the hydrated graph snapshot so URL/COMPONENT nodes survive
+        # process exit (CLI rebuild) or daemon restart. Without this the
+        # next process starts with an empty graph again and the cycle repeats.
+        try:
+            self._graph._storage.maybe_persist_snapshot(force=True)
+        except Exception as e:
+            logger.debug("graph snapshot save failed: %s", e)
         repo = self._storage.clusters
         type_breakdown: dict[str, int] = defaultdict(int)
         total = 0

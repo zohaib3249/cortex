@@ -60,7 +60,12 @@ class CortexDaemon:
             await self._init_clusters()
 
             http_port = getattr(self, "_http_port", self.config.daemon.port)
-            logger.info("cortexd ready — dashboard: http://localhost:%s", http_port)
+            logger.info("─" * 60)
+            logger.info(
+                "cortexd READY — dashboard: http://localhost:%s  (indexing continues in background)",
+                http_port,
+            )
+            logger.info("─" * 60)
             asyncio.create_task(
                 self._config_watch_loop(),
                 name="cortex-config-watch",
@@ -222,6 +227,7 @@ class CortexDaemon:
             storage=self._storage_manager,
             graph=self._graph_engine,
             config=self.config,
+            skill_loader=self._skill_loader,
         )
         # Let the HTTP server expose POST /api/clusters/rebuild for the dashboard.
         if self._http_server is not None:

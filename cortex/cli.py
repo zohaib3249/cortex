@@ -145,18 +145,128 @@ def start(config):
 
 @main.command()
 @click.option("--config", default=None)
-def stop(config):
-    """Stop a running Cortex daemon."""
-    import signal
+@click.option("--force", "-f", is_flag=True,
+              help="Skip the graceful TERM step and go straight to KILL")
+@click.option("--timeout", default=5.0, type=float,
+              help="Seconds to wait for graceful shutdown before force-killing")
+def stop(config, force, timeout):
+    """Stop a running Cortex daemon — graceful, then force, cross-platform.
+
+    Default flow:
+      1. Send SIGTERM (POSIX) / CTRL_BREAK_EVENT (Windows).
+      2. Poll until the PID exits, up to --timeout.
+      3. If still alive, force kill (SIGKILL / TerminateProcess).
+      4. Always remove the stale PID file at the end.
+    """
+    import time
     cfg = _load_config(config)
     from core.daemon.pid import PidFile
+    from pathlib import Path
+
     pid_file = PidFile(cfg.daemon.pid_file)
     pid = pid_file.read()
     if pid is None or not pid_file.is_running():
         console.print("[yellow]cortexd is not running[/yellow]")
+        # Clean up an orphaned PID file just in case.
+        try:
+            Path(cfg.daemon.pid_file).unlink(missing_ok=True)
+        except Exception:
+            pass
         return
-    os.kill(pid, signal.SIGTERM)
-    console.print(f"[green]Sent SIGTERM to cortexd (PID {pid})[/green]")
+
+    is_windows = sys.platform == "win32"
+
+    def _alive(p: int) -> bool:
+        """Cross-platform 'is this PID still running?'"""
+        try:
+            if is_windows:
+                # On Windows, sending signal 0 to a dead pid raises OSError.
+                os.kill(p, 0)
+                return True
+            else:
+                os.kill(p, 0)
+                return True
+        except (OSError, ProcessLookupError):
+            return False
+
+    def _send_graceful(p: int) -> None:
+        if is_windows:
+            # SIGTERM on Windows is delivered as a terminate; CTRL_BREAK_EVENT
+            # is the closest equivalent to a graceful interrupt and works on
+            # console-attached processes spawned with CREATE_NEW_PROCESS_GROUP.
+            try:
+                os.kill(p, signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined]
+            except Exception:
+                # Fall back to terminate for daemonized processes.
+                try:
+                    os.kill(p, signal.SIGTERM)
+                except Exception:
+                    pass
+        else:
+            import signal as _sig
+            os.kill(p, _sig.SIGTERM)
+
+    def _send_force(p: int) -> None:
+        if is_windows:
+            # Windows: subprocess.Popen has terminate(); for arbitrary PIDs
+            # we use taskkill /F which kills the process tree.
+            import subprocess
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(p)],
+                    capture_output=True, timeout=5,
+                )
+            except Exception as e:
+                console.print(f"[red]taskkill failed:[/red] {e}")
+        else:
+            import signal as _sig
+            try:
+                os.kill(p, _sig.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+
+    import signal  # late import so the function-level import doesn't shadow
+
+    # Step 1: try graceful (unless --force was passed).
+    if not force:
+        try:
+            _send_graceful(pid)
+            console.print(f"[green]requesting graceful stop[/green] (PID {pid})")
+        except (OSError, ProcessLookupError):
+            console.print(f"[yellow]PID {pid} already gone[/yellow]")
+            pid = None
+
+    # Step 2: wait for the process to exit.
+    if pid is not None:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while time.monotonic() < deadline:
+            if not _alive(pid):
+                console.print(f"[green]cortexd stopped[/green] (PID {pid})")
+                break
+            time.sleep(0.2)
+        else:
+            # Step 3: force kill.
+            console.print(
+                f"[yellow]graceful stop timed out after {timeout:.1f}s — "
+                f"force-killing PID {pid}[/yellow]"
+            )
+            _send_force(pid)
+            # Confirm.
+            time.sleep(0.3)
+            if _alive(pid):
+                console.print(
+                    f"[red]PID {pid} still alive after force kill — "
+                    f"check `ps -p {pid}` manually[/red]"
+                )
+            else:
+                console.print(f"[green]force-killed[/green] (PID {pid})")
+
+    # Step 4: always remove the PID file so a fresh start isn't blocked
+    # by a stale lock.
+    try:
+        Path(cfg.daemon.pid_file).unlink(missing_ok=True)
+    except Exception as e:
+        console.print(f"[yellow]could not remove pid file: {e}[/yellow]")
 
 
 @main.command()
@@ -584,21 +694,37 @@ def _open_cluster_storage(cfg):
 @clusters_group.command("rebuild")
 @click.option("--config", default=None, help="Path to cortex.toml")
 def clusters_rebuild(config):
-    """Force a full cluster rebuild for this project (in-process)."""
+    """Force a full cluster rebuild for this project (in-process).
+
+    Loads skills first so Django / Next.js replays push their URL nodes
+    into the graph snapshot before the execution clusterer reads it.
+    """
     cfg = _load_config(config)
     _setup_logging("info")
     if not cfg.clusters.enabled:
         console.print("[red]clusters are disabled[/red] in cortex.toml")
         raise SystemExit(1)
 
+    import asyncio
     from core.graph.graph_engine import GraphEngine
     from core.clusters.orchestrator import ClusterOrchestrator
+    from core.skill_loader.skill_loader import SkillLoader
+    from core.skill_loader.loader_core import LoaderCore
 
     storage = _open_cluster_storage(cfg)
     graph = GraphEngine(cfg.storage)
     graph.initialize()
     try:
-        orch = ClusterOrchestrator(storage=storage, graph=graph, config=cfg)
+        # Loading skills triggers each skill's _load_persisted +
+        # _replay_persisted_to_graph hooks, which is how URL / COMPONENT
+        # nodes land in the graph without a full reindex.
+        core = LoaderCore(cfg, storage, graph)
+        skill_loader = SkillLoader(cfg.skills, core)
+        asyncio.get_event_loop().run_until_complete(skill_loader.load_all())
+
+        orch = ClusterOrchestrator(
+            storage=storage, graph=graph, config=cfg, skill_loader=skill_loader,
+        )
         stats = orch.rebuild_all()
         console.print(
             f"[green]rebuilt[/green] {stats['count']} clusters in "
@@ -1281,6 +1407,7 @@ def serve(config, with_http):
 
             cluster_orchestrator = ClusterOrchestrator(
                 storage=storage, graph=graph, config=cfg,
+                skill_loader=skill_loader,
             )
             if http_server is not None:
                 http_server.set_cluster_orchestrator(cluster_orchestrator)

@@ -55,6 +55,35 @@ class NextjsSkill(Skill):
         if hasattr(core, "_graph_engine") and core._graph_engine:
             from skills.nextjs.enrichers.route_graph_enricher import RouteGraphEnricher
             self._enricher = RouteGraphEnricher(core._graph_engine._storage)
+            # Replay persisted routes into the graph so URL nodes are present
+            # after a regular daemon restart (no full reindex needed). Without
+            # this, RouteGraphEnricher.enrich_route only fires when the watcher
+            # parses the file — once missed, the URL node is gone forever.
+            self._replay_persisted_to_graph()
+
+    def _replay_persisted_to_graph(self) -> None:
+        """Upsert URL nodes + file→URL EXPOSES edges from `self._routes`."""
+        if not self._enricher or not self._routes:
+            return
+        from core.graph.graph_models import Edge, EdgeType, Node, NodeType
+        store = self._enricher._store
+        for rd in self._routes:
+            path = rd.get("path") if isinstance(rd, dict) else None
+            file = rd.get("file") if isinstance(rd, dict) else None
+            if not path:
+                continue
+            url_id = f"url:{path}"
+            try:
+                store.upsert_node(Node(
+                    id=url_id, type=NodeType.URL, label=path, file=str(file or ""),
+                ))
+                if file:
+                    store.upsert_edge(Edge(
+                        from_id=f"file:{file}", to_id=url_id, type=EdgeType.EXPOSES,
+                    ))
+            except Exception as e:
+                logger.debug("replay nextjs route %s failed: %s", path, e)
+        logger.info("nextjs: replayed %d routes into graph", len(self._routes))
 
     def get_tools(self) -> list:
         from skills.nextjs.tools.nextjs_tools import make_nextjs_tools

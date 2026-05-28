@@ -115,7 +115,14 @@ class FileWatcher:
         self._observer.schedule(handler, str(self._repo_path), recursive=True)
         self._observer.start()
         logger.info(f"watching: {self._repo_path}")
-        await self._process_existing_files()
+        # Run the initial sweep on a separate task so the watcher's event
+        # loop (`await self._debouncer.get()` below) is reachable
+        # immediately — dashboard / MCP requests can interleave with the
+        # sweep instead of waiting for it to finish. Without this, a large
+        # repo's initial index could delay live file-change handling by
+        # tens of seconds.
+        asyncio.create_task(self._process_existing_files(),
+                            name="cortex-initial-sweep")
 
         try:
             while not self._stopped:
@@ -137,8 +144,17 @@ class FileWatcher:
             self._observer.stop()
 
     async def _process_existing_files(self) -> None:
+        """Initial sweep of every indexable file under repo_path.
+
+        Runs as a background asyncio task so HTTP / MCP requests are not
+        blocked. Yields explicitly every batch so live file changes that
+        arrive during the sweep can interleave fairly.
+        """
         count = 0
-        logger.info(f"indexing existing files: {self._repo_path}")
+        logger.info(
+            f"initial index starting (background): {self._repo_path}"
+        )
+        BATCH = 25
         for path in self._ignore.iter_indexable_files():
             if self._stopped:
                 break
@@ -146,5 +162,10 @@ class FileWatcher:
                 ChangeEvent(path=path, type=ChangeType.CREATED)
             )
             count += 1
+            # Periodic yield so the event loop can service incoming HTTP
+            # requests, WebSocket events, and watcher debouncer pushes
+            # even on huge repos where the sweep takes tens of seconds.
+            if count % BATCH == 0:
+                await asyncio.sleep(0)
 
-        logger.info(f"indexed existing files: {count}")
+        logger.info(f"initial index complete: {count} files")

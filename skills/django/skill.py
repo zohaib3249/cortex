@@ -73,6 +73,10 @@ class DjangoSkill(Skill):
             from skills.django.enrichers.model_graph_enricher import ModelGraphEnricher
             self._api_enricher = ApiGraphEnricher(core._graph_engine.api)
             self._model_enricher = ModelGraphEnricher(core._graph_engine._storage)
+            # After enrichers exist, replay persisted indexes into the graph so
+            # URL/ViewSet/Serializer/Model nodes are present on daemon restart
+            # WITHOUT requiring a full reindex of every .py file.
+            self._replay_persisted_to_graph()
 
     def _load_persisted(self) -> None:
         if not self._skill_store:
@@ -91,6 +95,90 @@ class DjangoSkill(Skill):
         for name, vs in data.get("viewsets", {}).items():
             if isinstance(vs, dict):
                 self._viewsets[name] = _DictProxy(vs)
+        # Restore url_configs so chain_builder can resolve include() across
+        # files on daemon restart. We wrap nested patterns/routers in
+        # _DictProxy so attribute access (`p.include_target`, `r.viewset`,
+        # …) keeps working identically to the dataclass case.
+        for raw_cfg in data.get("url_configs", []):
+            if not isinstance(raw_cfg, dict):
+                continue
+            restored = dict(raw_cfg)
+            restored["patterns"] = [_DictProxy(p) for p in raw_cfg.get("patterns", []) if isinstance(p, dict)]
+            restored["routers"] = [_DictProxy(r) for r in raw_cfg.get("routers", []) if isinstance(r, dict)]
+            self._url_configs.append(_DictProxy(restored))
+
+    def _replay_persisted_to_graph(self) -> None:
+        """Re-emit URL → ViewSet → Serializer → Model nodes into the shared
+        graph from already-restored in-memory state.
+
+        Why this matters: ApiGraphEnricher's enrich_* methods only run when
+        the Django watcher parses a `.py` file. On a regular daemon restart
+        the watcher doesn't re-parse — it loads the snapshot. But the
+        snapshot's URL/viewset nodes were only ever added by enrich_*, so
+        if they got missed once, they're missed forever. This method
+        rebuilds them deterministically from `api_chains` + `viewsets` +
+        `serializers` (all of which we already persist).
+        """
+        if not self._api_enricher:
+            return
+        # If we have url_configs (post-restart with include() resolution
+        # support), rebuild api_chains in-memory so we get the resolved
+        # downstream views, not stale `view='include'` stubs. Otherwise
+        # fall back to whatever's persisted.
+        if self._url_configs:
+            from skills.django.parser.chain_builder import build_api_chains
+            try:
+                self._api_chains = build_api_chains(
+                    self._url_configs,
+                    self._viewsets,
+                    self._serializers,
+                    self._models,
+                    self._apiviews,
+                    self._function_views,
+                )
+            except Exception as e:
+                logger.debug("rebuild api_chains during replay failed: %s", e)
+
+        # 1. URL → ViewSet edges from api_chains. Skip stubs whose view is
+        # still `include` (chain resolution couldn't follow it — typically
+        # because the included module wasn't indexed yet). For those, we'd
+        # rather have NO edge than a misleading url→`include` edge.
+        for chain in self._api_chains or []:
+            url = chain.get("url")
+            view = chain.get("view") or chain.get("viewset")
+            file = chain.get("file") or chain.get("viewset_file") or ""
+            if not url or not view:
+                continue
+            if view in ("include", "?") or view.endswith(".urls"):
+                continue
+            try:
+                self._api_enricher._api.register_endpoint(url, view, file)
+            except Exception as e:
+                logger.debug("replay register_endpoint(%s, %s) failed: %s", url, view, e)
+        # 2. ViewSet → Serializer edges from each viewset's serializer_class.
+        for name, vs in self._viewsets.items():
+            ser = self._attr(vs, "serializer_class")
+            file = self._attr(vs, "file") or ""
+            if not ser:
+                continue
+            try:
+                self._api_enricher._api.register_serializer(name, str(ser), str(file))
+            except Exception as e:
+                logger.debug("replay register_serializer(%s, %s) failed: %s", name, ser, e)
+        # 3. Serializer → Model edges from each serializer's model.
+        for name, s in self._serializers.items():
+            model = self._attr(s, "model")
+            file = self._attr(s, "file") or ""
+            if not model:
+                continue
+            try:
+                self._api_enricher._api.register_model(name, str(model), str(file))
+            except Exception as e:
+                logger.debug("replay register_model(%s, %s) failed: %s", name, model, e)
+        logger.info(
+            "django: replayed %d api_chains, %d viewsets, %d serializers into graph",
+            len(self._api_chains or []), len(self._viewsets), len(self._serializers),
+        )
 
     def _persist(self) -> None:
         if not self._skill_store:
@@ -120,8 +208,41 @@ class DjangoSkill(Skill):
                 "models": {k: self._model_dict(v) for k, v in list(self._models.items())[:200]},
                 "viewsets": {k: self._viewset_dict(v) for k, v in list(self._viewsets.items())[:200]},
                 "serializers": {k: self._serializer_dict(v) for k, v in list(self._serializers.items())[:200]},
+                # Persist url_configs (serialized) so include() resolution
+                # survives daemon restart — without this, _url_configs was
+                # empty on reload and chain_builder couldn't follow includes.
+                "url_configs": [self._url_config_dict(c) for c in self._url_configs],
             },
         )
+
+    def _url_config_dict(self, cfg) -> dict:
+        """Serialize a UrlConfig to a plain dict for JSON persistence.
+        Handles both dataclass + already-restored _DictProxy shapes."""
+        # If it's already a dict-shaped restored config, pass through.
+        if isinstance(cfg, dict):
+            return cfg
+        try:
+            return {
+                "file": str(cfg.file),
+                "patterns": [
+                    {
+                        "pattern": p.pattern,
+                        "view_name": p.view_name,
+                        "name": p.name,
+                        "namespace": p.namespace,
+                        "file": str(p.file) if p.file else None,
+                        "include_target": getattr(p, "include_target", None),
+                    }
+                    for p in cfg.patterns
+                ],
+                "routers": [
+                    {"prefix": r.prefix, "viewset": r.viewset, "basename": r.basename}
+                    for r in cfg.routers
+                ],
+                "includes": list(cfg.includes),
+            }
+        except Exception:
+            return {}
 
     @staticmethod
     def _attr(obj, name, default=None):

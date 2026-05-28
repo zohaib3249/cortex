@@ -291,16 +291,24 @@ def _decorator_label(decs_lower: str) -> str:
 
 
 def _guess_framework(file_path: str, node_type: str) -> str | None:
-    """Cheap framework hint from the file path. None when unknown."""
+    """Cheap framework hint from the file path + node type. None when unknown."""
     p = file_path.lower()
-    if "django" in p or "/views/" in p or "/serializers" in p:
+    if "django" in p or "/views/" in p or "/serializers" in p or p.endswith("urls.py"):
         return "django"
+    if "fastapi" in p or "/routers/" in p:
+        return "fastapi"
     if "/app/" in p and (p.endswith(".tsx") or p.endswith(".ts") or p.endswith(".jsx")):
         return "nextjs"
     if "/tasks" in p or "celery" in p:
         return "celery"
-    if "fastapi" in p or "/routers/" in p:
-        return "fastapi"
+    # URL nodes whose file is a Python module almost always come from
+    # the Django api_graph_enricher (FastAPI uses different routing nodes).
+    if node_type == "url" and p.endswith(".py"):
+        return "django"
+    # URL nodes from TS/JS files come from the Next.js route enricher.
+    if node_type == "url" and (p.endswith(".ts") or p.endswith(".tsx")
+                               or p.endswith(".js") or p.endswith(".jsx")):
+        return "nextjs"
     if node_type == "component":
         # COMPONENT nodes come from React/Next skill — call them react when
         # we can't be more specific.

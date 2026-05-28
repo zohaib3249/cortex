@@ -10,6 +10,11 @@ class UrlPattern:
     name: str | None = None
     namespace: str | None = None
     file: Path = None
+    # When view_name == "include", this carries the included module path so
+    # downstream chain resolution can stitch the URL prefix onto the real
+    # routes defined in that module. e.g. include("apps.users.urls") →
+    # include_target = "apps.users.urls".
+    include_target: str | None = None
 
 
 @dataclass
@@ -53,6 +58,8 @@ class UrlParser:
         func_name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else "")
 
         if func_name == "include":
+            # Bare include() — no enclosing path() prefix. Record the module
+            # so a future chain-resolution pass can still find it.
             if node.args and isinstance(node.args[0], ast.Constant):
                 config.includes.append(str(node.args[0].value))
             return
@@ -63,6 +70,7 @@ class UrlParser:
         pattern = ""
         view_name = ""
         url_name = None
+        include_target: str | None = None
 
         if len(node.args) >= 1:
             try:
@@ -77,7 +85,20 @@ class UrlParser:
                 view_name = view_arg.id
             elif isinstance(view_arg, ast.Call):
                 func2 = view_arg.func
-                view_name = f"{func2.value.id}.{func2.attr}" if isinstance(func2, ast.Attribute) else (func2.id if isinstance(func2, ast.Name) else "")
+                inner_name = (
+                    func2.attr if isinstance(func2, ast.Attribute)
+                    else (func2.id if isinstance(func2, ast.Name) else "")
+                )
+                view_name = inner_name
+                # Special case: path("api/users/", include("apps.users.urls"))
+                # — capture the include target so chain_builder can follow it.
+                if inner_name == "include" and view_arg.args:
+                    arg0 = view_arg.args[0]
+                    if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                        include_target = arg0.value
+                    # include([...]) form — list of patterns — uncommon, skip
+                    # for now (chain_builder treats include_target=None as a
+                    # dead-end and just emits the URL with view='include').
 
         for kw in node.keywords:
             if kw.arg == "name":
@@ -92,6 +113,7 @@ class UrlParser:
                 view_name=view_name,
                 name=url_name,
                 file=file,
+                include_target=include_target,
             ))
 
     def _extract_router_call(self, node: ast.Call, config: UrlConfig, file: Path) -> None:
