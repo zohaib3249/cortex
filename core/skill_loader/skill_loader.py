@@ -42,7 +42,13 @@ class SkillLoader:
                 return
 
             skill: Skill = skill_cls()
-            skill.register(self._core)
+            # `skill.register()` is synchronous CPU + I/O (graph hydration,
+            # AST parsing, SQLite reads). Run it in a worker thread so the
+            # asyncio event loop stays responsive — without this, calling
+            # `cortex serve` from an MCP client times out on the
+            # `initialize` handshake on large repos.
+            import asyncio
+            await asyncio.to_thread(skill.register, self._core)
             self.registry.register(skill)
             logger.info(f"skill loaded: {name} v{skill.version}")
         except ImportError as e:

@@ -4,7 +4,17 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added — Instant MCP startup + readiness reporting
+
+- **`cortex serve` answers MCP `initialize` in under 1 second** even on large repos. Previously skill loading + graph hydration ran sequentially before `serve_stdio()` was called, so MCP clients (Cursor, Claude Code) hit their 30 s `initialize` timeout on first connection to projects with many skills.
+- **Background warmup pipeline** in `cortex serve` — HTTP server binds first (so `cortex status` works), then skills load, then watcher starts, then cluster engine kicks off. Each step runs while MCP is already serving stdio.
+- **`SkillLoader._load_skill` runs `skill.register()` in `asyncio.to_thread`** — every skill's `register` is synchronous CPU + I/O (graph hydration, AST parsing, SQLite reads). Without offloading, even an `asyncio.create_task` warmup would starve the event loop because there were no `await` points inside `register()`.
+- **`McpServer.attach_skill_tools()` + `notify_tools_changed()`** — skill tools attach to the live registry once warmup finishes; a `notifications/tools/list_changed` push tells the MCP client to refresh its tool list. Core + cluster + redundancy tools (21 tools) are available from the first `tools/list` call; skill-specific tools (Django, Next.js, React, …) appear seconds later.
+- **`/api/status` exposes a `readiness` block** — `stage` ∈ `starting | http_ready | skills_loading | ready`, plus `skills_loaded / skills_total` counters and a human message. `cortex status` renders `◐ cortexd warming up — loading skills 4/10` while the daemon is alive but not fully ready, instead of the misleading "not running".
+
+### Fixed
+
+- **Django `chain_builder._viewset_payload` crashed with `'dict' object has no attribute 'name'`** when models/serializers were restored from SQLite (skill index persisted as JSON blobs). The watcher's `_process_existing_files` initial sweep tripped this on every cold start. Field access in chain_builder is now tolerant of both dataclass and dict shapes via small `_field_dict / _model_field_dict / _relation_dict` helpers.
 
 ## [1.0.0] — 2026-05-28
 

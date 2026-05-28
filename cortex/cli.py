@@ -3,6 +3,7 @@ import contextlib
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 import click
@@ -305,7 +306,29 @@ def status(config):
 
     if data is not None:
         url = f"http://localhost:{port}"
-        console.print("[bold green]● cortexd running[/bold green]")
+        readiness = data.get("readiness") or {}
+        stage = readiness.get("stage", "ready")
+        is_ready = readiness.get("ready", True)
+
+        if is_ready:
+            console.print("[bold green]● cortexd running[/bold green]")
+        elif stage == "skills_loading":
+            loaded = readiness.get("skills_loaded", 0)
+            total = readiness.get("skills_total", 0)
+            console.print(
+                f"[bold yellow]◐ cortexd warming up[/bold yellow] "
+                f"[dim]— loading skills {loaded}/{total}[/dim]"
+            )
+        else:
+            msg = readiness.get("message") or stage
+            console.print(
+                f"[bold yellow]◐ cortexd warming up[/bold yellow] [dim]— {msg}[/dim]"
+            )
+        if not is_ready:
+            console.print(
+                "  [dim]MCP tools work now; skill-specific tools attach "
+                "as each skill finishes loading.[/dim]"
+            )
         console.print(f"  dashboard: [cyan]{url}[/cyan]")
         console.print(f"  uptime:  {data.get('uptime_s', '?')}s")
         console.print(f"  project: {data.get('project_name', '?')}")
@@ -1299,8 +1322,14 @@ def serve(config, with_http):
         from core.metadata.metadata_engine import MetadataEngine
         from core.parser.parser_engine import ParserEngine
 
-        # Create the file on first boot, never overwrite an existing one here —
-        # serve runs every time the editor reconnects.
+        # ── PHASE 1: bare-minimum sync init so MCP can answer initialize ───
+        # We do storage + graph here and nothing else. Skills (slow), HTTP,
+        # watcher, and the cluster sweep all move into a background task so
+        # the MCP `initialize` handshake returns within milliseconds — MCP
+        # clients (Cursor, Claude Code) time out at ~30s and large repos
+        # were tripping that on first boot. See attach_skill_tools() +
+        # notify_tools_changed() on McpServer for the late-attach contract.
+
         ensure_cortexignore(
             cfg.project_root,
             toml_patterns=cfg.watcher.ignore,
@@ -1310,7 +1339,6 @@ def serve(config, with_http):
 
         storage = StorageManager(cfg.storage)
         await storage.initialize()
-        # Schema v3 stores skill data in SQLite. Remove leftover JSON.
         try:
             from core.storage.skill_index import purge_legacy_json
             purge_legacy_json(cfg.project_root)
@@ -1321,8 +1349,11 @@ def serve(config, with_http):
         graph = GraphEngine(cfg.storage)
         graph.initialize()
         core = LoaderCore(cfg, storage, graph)
+        # Empty skill_loader at construction; load_all() runs in the
+        # background task below. The MCP server only needs core + cluster
+        # + redundancy tools for `initialize` to return — skill tools are
+        # attached afterward.
         skill_loader = SkillLoader(cfg.skills, core)
-        await skill_loader.load_all()
         mcp = McpServer(
             storage=storage,
             skill_loader=skill_loader,
@@ -1333,27 +1364,92 @@ def serve(config, with_http):
             config=cfg,
         )
 
-        # File watcher — keeps the SQLite index in sync with disk while serving MCP.
-        # Without this, a long-running serve process would drift away from the real
-        # codebase on every edit.
-        dispatcher = Dispatcher(
-            ParserEngine(),
-            MetadataEngine(storage, graph),
-            skill_loader,
-        )
-        watcher = FileWatcher(
-            repo_path=cfg.repo_path,
-            debounce_ms=cfg.watcher.debounce_ms,
-            ignore_patterns=cfg.watcher.ignore,
-            dispatcher=dispatcher,
-            storage=storage,
-        )
-        watcher_task = asyncio.create_task(watcher.run(), name="cortex-watcher")
-
+        # ── PHASE 2: everything else, deferred ─────────────────────────────
+        # Mutable holders so the post-init cleanup block can see whichever
+        # of these the background task got around to constructing.
         http_server: HttpServer | None = None
         http_task: asyncio.Task | None = None
+        watcher: FileWatcher | None = None
+        watcher_task: asyncio.Task | None = None
+        cluster_worker = None
+        cluster_consumer_task: asyncio.Task | None = None
 
-        if with_http:
+        # Readiness state, surfaced through HTTP `/api/status` so
+        # `cortex status` can tell the user the daemon is up and warming
+        # up vs. fully ready.
+        readiness = {
+            "stage": "starting",      # 'starting' | 'http_ready' | 'skills_loading' | 'ready'
+            "started_at": time.time(),
+            "skills_loaded": 0,
+            "skills_total": len(cfg.skills),
+            "message": "starting up — http port not yet bound",
+        }
+
+        async def _background_warmup():
+            """Heavy startup work that doesn't need to block the MCP
+            `initialize` handshake. Order is intentional:
+
+              1. HTTP server FIRST — so `cortex status` can probe and see
+                 we're alive (even if not all skills are ready yet).
+              2. Skill loader — slowest step, runs each `register()` in
+                 a worker thread (see SkillLoader._load_skill).
+              3. Watcher — needs skill_loader registered.
+              4. Cluster engine + initial sweep.
+            """
+            nonlocal http_server, http_task, watcher, watcher_task, cluster_worker, cluster_consumer_task
+
+            await _start_http_server_only()
+            readiness["stage"] = "skills_loading"
+            readiness["message"] = (
+                f"http ready — loading {readiness['skills_total']} skill(s) in background"
+            )
+
+            try:
+                # Per-skill progress: bump `skills_loaded` after each finishes
+                # so the status endpoint can show "loaded 4/10 skills".
+                for name in list(cfg.skills):
+                    await skill_loader._load_skill(name)
+                    readiness["skills_loaded"] += 1
+                    readiness["message"] = (
+                        f"loading skills: {readiness['skills_loaded']}/{readiness['skills_total']}"
+                    )
+                attached = mcp.attach_skill_tools()
+                if attached:
+                    await mcp.notify_tools_changed()
+                logging.getLogger(__name__).info(
+                    "background warmup: skills loaded (%d new tools)", attached,
+                )
+            except Exception as e:
+                logging.getLogger(__name__).error(
+                    "background skill_loader.load_all() failed: %s", e, exc_info=True,
+                )
+
+            # Watcher needs skill_loader registered, so it runs AFTER skills load.
+            dispatcher = Dispatcher(
+                ParserEngine(),
+                MetadataEngine(storage, graph),
+                skill_loader,
+            )
+            watcher = FileWatcher(
+                repo_path=cfg.repo_path,
+                debounce_ms=cfg.watcher.debounce_ms,
+                ignore_patterns=cfg.watcher.ignore,
+                dispatcher=dispatcher,
+                storage=storage,
+            )
+            watcher_task = asyncio.create_task(watcher.run(), name="cortex-watcher")
+
+            await _start_clusters()
+            readiness["stage"] = "ready"
+            readiness["message"] = "ready"
+
+        async def _start_http_server_only():
+            """Bind the HTTP port and start uvicorn so /api/status responds
+            immediately. Cluster orchestrator gets wired in later via
+            set_cluster_orchestrator() once skills are loaded."""
+            nonlocal http_server, http_task
+            if not with_http:
+                return
             port, port_status = resolve_listen_port(
                 preferred,
                 our_repo_path=str(cfg.repo_path),
@@ -1363,119 +1459,121 @@ def serve(config, with_http):
                     "HTTP already running at http://127.0.0.1:%s (our cortex start) — MCP only in this process",
                     port,
                 )
-            else:
-                if port_status == "fallback":
-                    logging.getLogger(__name__).warning(
-                        "Port %s in use; dashboard will use http://127.0.0.1:%s",
-                        preferred,
-                        port,
-                    )
-                    # Persist the actual bound port to this project's toml so
-                    # subsequent `cortex status` / `cortex start` agree (same
-                    # fix the daemon does in _init_http).
-                    if cfg.config_path:
-                        try:
-                            from core.daemon.pid_port import update_toml_port
-                            if update_toml_port(Path(cfg.config_path), port):
-                                logging.getLogger(__name__).info(
-                                    "wrote actual port %s back to %s",
-                                    port, cfg.config_path,
-                                )
-                                cfg.daemon.port = port
-                        except Exception as e:
-                            logging.getLogger(__name__).warning(
-                                "could not persist port to %s: %s",
-                                cfg.config_path, e,
-                            )
-                http_server = HttpServer(
-                    port=port,
-                    storage=storage,
-                    skill_loader=skill_loader,
-                    graph_engine=graph,
-                    repo_path=cfg.repo_path,
-                    project_name=cfg.project_name,
-                    watcher_ignore=cfg.watcher.ignore,
-                    active_skills=cfg.skills,
-                    config_path=cfg.config_path,
+                return
+            if port_status == "fallback":
+                logging.getLogger(__name__).warning(
+                    "Port %s in use; dashboard will use http://127.0.0.1:%s",
+                    preferred, port,
                 )
-                http_task = asyncio.create_task(http_server.run(), name="cortex-http")
-
-        # ── cluster engine (same wiring as daemon._init_clusters) ──────────
-        # Without this, cortex serve runs without any cluster engine, so
-        # POST /api/clusters/rebuild returns "cluster engine not running"
-        # and clusters never populate when the editor's MCP is the only
-        # process talking to this project.
-        cluster_orchestrator = None
-        cluster_worker = None
-        cluster_consumer_task: asyncio.Task | None = None
-        if cfg.clusters.enabled:
-            from core.clusters.orchestrator import ClusterOrchestrator
-            from core.clusters.worker import ClusterWorker
-            from core.http.event_bus import get_bus
-
-            cluster_orchestrator = ClusterOrchestrator(
-                storage=storage, graph=graph, config=cfg,
+                if cfg.config_path:
+                    try:
+                        from core.daemon.pid_port import update_toml_port
+                        if update_toml_port(Path(cfg.config_path), port):
+                            cfg.daemon.port = port
+                    except Exception as e:
+                        logging.getLogger(__name__).warning(
+                            "could not persist port to %s: %s",
+                            cfg.config_path, e,
+                        )
+            http_server = HttpServer(
+                port=port,
+                storage=storage,
                 skill_loader=skill_loader,
+                graph_engine=graph,
+                repo_path=cfg.repo_path,
+                project_name=cfg.project_name,
+                watcher_ignore=cfg.watcher.ignore,
+                active_skills=cfg.skills,
+                config_path=cfg.config_path,
             )
-            if http_server is not None:
-                http_server.set_cluster_orchestrator(cluster_orchestrator)
-            cluster_worker = ClusterWorker()
-            cluster_worker.set_rebuilder(
-                lambda path, reason: cluster_orchestrator.rebuild_for_file(path)
-            )
-            cluster_worker.start()
+            # Expose readiness so /api/status can surface 'starting' vs 'ready'.
+            http_server.set_readiness(readiness)
+            http_task = asyncio.create_task(http_server.run(), name="cortex-http")
+            readiness["stage"] = "http_ready"
+            readiness["message"] = "http ready — waiting for skills"
 
-            bus = get_bus()
-            cluster_queue = bus.subscribe()
+        async def _start_clusters():
+            nonlocal cluster_worker, cluster_consumer_task
 
-            async def _consume_cluster_events():
-                try:
-                    while True:
-                        event = await cluster_queue.get()
-                        if event.type == "SYMBOLS_UPDATED":
-                            fp = (event.data or {}).get("file")
-                            if fp:
-                                await cluster_worker.submit(fp)
-                        elif event.type == "REINDEX_DONE":
-                            cluster_worker._pool.submit(cluster_orchestrator.rebuild_all)
-                except asyncio.CancelledError:
-                    pass
-                finally:
-                    bus.unsubscribe(cluster_queue)
+            # ── cluster engine ─────────────────────────────────────────
+            cluster_orchestrator = None
+            if cfg.clusters.enabled:
+                from core.clusters.orchestrator import ClusterOrchestrator
+                from core.clusters.worker import ClusterWorker
+                from core.http.event_bus import get_bus
 
-            cluster_consumer_task = asyncio.create_task(
-                _consume_cluster_events(), name="cortex-clusters-consume",
-            )
+                cluster_orchestrator = ClusterOrchestrator(
+                    storage=storage, graph=graph, config=cfg,
+                    skill_loader=skill_loader,
+                )
+                if http_server is not None:
+                    http_server.set_cluster_orchestrator(cluster_orchestrator)
+                cluster_worker = ClusterWorker()
+                cluster_worker.set_rebuilder(
+                    lambda path, reason: cluster_orchestrator.rebuild_for_file(path)
+                )
+                cluster_worker.start()
 
-            # First-boot sweep: run once in the cluster worker pool so the
-            # serve event loop isn't blocked. If a daemon already serves
-            # this repo via `cortex start`, this is still safe — both
-            # writers go through the same SQLite RLock.
-            cluster_worker._pool.submit(cluster_orchestrator.rebuild_all)
-            logging.getLogger(__name__).info(
-                "cluster engine started in cortex serve (initial sweep dispatched)"
-            )
+                bus = get_bus()
+                cluster_queue = bus.subscribe()
+
+                async def _consume_cluster_events():
+                    try:
+                        while True:
+                            event = await cluster_queue.get()
+                            if event.type == "SYMBOLS_UPDATED":
+                                fp = (event.data or {}).get("file")
+                                if fp:
+                                    await cluster_worker.submit(fp)
+                            elif event.type == "REINDEX_DONE":
+                                cluster_worker._pool.submit(cluster_orchestrator.rebuild_all)
+                    except asyncio.CancelledError:
+                        pass
+                    finally:
+                        bus.unsubscribe(cluster_queue)
+
+                cluster_consumer_task = asyncio.create_task(
+                    _consume_cluster_events(), name="cortex-clusters-consume",
+                )
+
+                # First-boot sweep happens in the cluster worker pool so
+                # the serve event loop isn't blocked.
+                cluster_worker._pool.submit(cluster_orchestrator.rebuild_all)
+                logging.getLogger(__name__).info(
+                    "cluster engine started (initial sweep dispatched)"
+                )
 
         async def on_config_change() -> None:
-            # Fires on edits to cortex.toml OR cortexignore (both are polled
-            # by core.config_reload.watch_project_config).
             active = read_active_skills(cfg.project_root)
             await mcp.reload_skills(active)
-            await watcher.reload_with_diff(cfg.watcher.ignore)
+            if watcher is not None:
+                await watcher.reload_with_diff(cfg.watcher.ignore)
 
         watch_task = asyncio.create_task(
             watch_project_config(cfg.project_root, on_config_change),
             name="cortex-mcp-config-watch",
         )
+
+        # Kick off the heavy-init pipeline and start serving MCP in
+        # parallel. The order matters: warmup_task starts first so it
+        # gets a chance to begin schema/graph work, but `serve_stdio()`
+        # is awaited next so MCP handshake responds immediately.
+        warmup_task = asyncio.create_task(_background_warmup(), name="cortex-warmup")
+
         try:
             await mcp.serve_stdio()
         finally:
+            warmup_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await warmup_task
             watch_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await watch_task
-            watcher.stop()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watcher_task
+            if watcher is not None:
+                watcher.stop()
+                if watcher_task is not None:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await watcher_task
             if cluster_consumer_task is not None:
                 cluster_consumer_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

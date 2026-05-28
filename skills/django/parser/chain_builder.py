@@ -253,21 +253,48 @@ def _viewset_payload(vs, serializers, models) -> dict:
         "actions": actions_out,
     }
     if ser:
-        payload["serializer_fields"] = [
-            {"name": f.name, "type": f.field_type, "read_only": f.read_only, "write_only": f.write_only}
-            for f in ser.fields
-        ]
+        payload["serializer_fields"] = [_field_dict(f) for f in ser.fields]
         payload["serializer_meta"] = ser.fields_declaration
         payload["nested_serializers"] = ser.nested
     if model:
         payload["model"] = model.name
         payload["model_docstring"] = getattr(model, "docstring", None)
-        payload["model_fields"] = [{"name": f.name, "type": f.field_type} for f in model.fields]
-        payload["model_relationships"] = [
-            {"name": r.name, "type": r.relation_type, "to": r.to_model}
-            for r in model.relationships
-        ]
+        payload["model_fields"] = [_model_field_dict(f) for f in model.fields]
+        payload["model_relationships"] = [_relation_dict(r) for r in model.relationships]
     return payload
+
+
+def _get(obj, name, default=None):
+    """Tolerant attribute/key access — restored skill state comes back
+    as plain dicts (from SQLite/JSON), live parse state comes back as
+    dataclasses. Same chain_builder runs over both."""
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _field_dict(f) -> dict:
+    return {
+        "name": _get(f, "name"),
+        "type": _get(f, "field_type", _get(f, "type")),
+        "read_only": _get(f, "read_only", False),
+        "write_only": _get(f, "write_only", False),
+    }
+
+
+def _model_field_dict(f) -> dict:
+    return {
+        "name": _get(f, "name"),
+        "type": _get(f, "field_type", _get(f, "type")),
+    }
+
+
+def _relation_dict(r) -> dict:
+    return {
+        "name": _get(r, "name"),
+        "type": _get(r, "relation_type", _get(r, "type")),
+        "to": _get(r, "to_model", _get(r, "to")),
+    }
 
 
 def summarize_django_index(

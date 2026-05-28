@@ -36,6 +36,9 @@ class McpServer:
         self._config = config
         self._registry = ToolRegistry()
         self._running = False
+        # Set in serve_stdio() so background tasks can push
+        # `notifications/tools/list_changed` over the live stdio pipe.
+        self._stdout_lock: asyncio.Lock | None = None
 
         register_core_tools(
             self._registry,
@@ -48,8 +51,52 @@ class McpServer:
         register_cluster_tools(self._registry, storage)
         register_redundancy_tools(self._registry, storage, graph_engine, config)
 
-        for tool in skill_loader.get_all_tools():
+        # Skill tools are attached lazily by callers that want the MCP
+        # `initialize` handshake to return BEFORE skills finish loading
+        # (so MCP clients don't time out on large repos). If the caller
+        # has skills loaded already, register them now.
+        if skill_loader is not None:
+            try:
+                tools = skill_loader.get_all_tools()
+            except Exception:
+                tools = []
+            for tool in tools:
+                self._registry.register(tool)
+
+    def attach_skill_tools(self) -> int:
+        """Pull the latest tool list from the bound skill_loader and add
+        any new entries to the registry. Returns count of tools attached
+        this call.
+
+        Used by `cortex serve` after the background skill-load finishes,
+        so MCP clients that connected during startup can see the skill
+        tools as soon as they're ready (followed by a list_changed push).
+        """
+        if self._skill_loader is None:
+            return 0
+        added = 0
+        existing = {t.name for t in self._registry.all()}
+        for tool in self._skill_loader.get_all_tools():
+            if tool.name in existing:
+                continue
             self._registry.register(tool)
+            added += 1
+        return added
+
+    async def notify_tools_changed(self) -> None:
+        """Push `notifications/tools/list_changed` to the client over the
+        same stdio pipe `serve_stdio()` is reading. No-op if stdio isn't
+        running yet (the next `tools/list` call will pick up the new
+        registry contents anyway)."""
+        if not self._running or self._stdout_lock is None:
+            return
+        msg = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+        async with self._stdout_lock:
+            try:
+                sys.stdout.write(json.dumps(msg) + "\n")
+                sys.stdout.flush()
+            except Exception as e:
+                logger.debug("tools/list_changed push failed: %s", e)
 
     def _rebuild_tool_registry(self) -> None:
         self._registry.clear()
@@ -75,6 +122,7 @@ class McpServer:
 
     async def serve_stdio(self) -> None:
         self._running = True
+        self._stdout_lock = asyncio.Lock()
         loop = asyncio.get_event_loop()
         reader = asyncio.StreamReader()
         protocol = asyncio.StreamReaderProtocol(reader)
@@ -91,8 +139,14 @@ class McpServer:
                 response = await self._handle(msg)
                 if response is not None:
                     out = json.dumps(response) + "\n"
-                    sys.stdout.write(out)
-                    sys.stdout.flush()
+                    # Serialize all stdout writes through one asyncio lock
+                    # so background `notify_tools_changed` can never
+                    # interleave a frame between a response's header and
+                    # body. JSON-RPC over stdio is line-delimited; partial
+                    # writes corrupt the stream.
+                    async with self._stdout_lock:
+                        sys.stdout.write(out)
+                        sys.stdout.flush()
             except asyncio.CancelledError:
                 break
             except Exception as e:

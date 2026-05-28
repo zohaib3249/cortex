@@ -107,11 +107,21 @@ class HttpServer:
         self._server: uvicorn.Server | None = None
         self._app = self._build_app()
         self._start_time = time.time()
+        # Optional readiness dict set by `cortex serve` so /api/status can
+        # tell the user we're warming up vs. fully ready. None means the
+        # caller didn't set it — older daemon path treats us as ready.
+        self._readiness: dict | None = None
 
     def set_cluster_orchestrator(self, orchestrator) -> None:
         """Daemon calls this after _init_clusters() runs, since clusters
         start AFTER http in the boot sequence."""
         self._cluster_orchestrator = orchestrator
+
+    def set_readiness(self, readiness: dict) -> None:
+        """`cortex serve` calls this with a mutable dict it keeps updating
+        as warmup progresses. /api/status reads from this dict so the user
+        can see `stage=skills_loading 3/10` instead of "not running"."""
+        self._readiness = readiness
 
     def _tool_registry(self):
         return build_tool_registry(
@@ -186,6 +196,19 @@ class HttpServer:
             stats = self._storage.stats()
             graph_stats = self._graph.stats() if self._graph else {"nodes": 0, "edges": 0}
             db = probe_sqlite_status(metadata_db_path(self._storage))
+            # Readiness reflects in-process warmup state for `cortex serve`
+            # (the daemon path doesn't set readiness — treat as ready).
+            if self._readiness is not None:
+                r = self._readiness
+                readiness = {
+                    "stage": r.get("stage", "ready"),
+                    "message": r.get("message", ""),
+                    "skills_loaded": r.get("skills_loaded", 0),
+                    "skills_total": r.get("skills_total", 0),
+                    "ready": r.get("stage") == "ready",
+                }
+            else:
+                readiness = {"stage": "ready", "message": "", "ready": True}
             return {
                 "status": "running",
                 "uptime_s": round(time.time() - self._start_time, 1),
@@ -200,6 +223,7 @@ class HttpServer:
                 ),
                 "database": db,
                 "reindex": self._reindex.status(),
+                "readiness": readiness,
                 **stats,
                 "graph_nodes": graph_stats.get("nodes", 0),
                 "graph_edges": graph_stats.get("edges", 0),
