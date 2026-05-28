@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.0.8] — 2026-05-28
+
 ### Added — Cluster Engine
 
 - **Execution clusters** — Cortex now groups related symbols into named feature clusters (`POST /api/users/`, `serve (cli)`, `install_agent`, …) so agents can pull the whole story of a feature in one MCP call instead of stitching together 5–10 `find_symbol` / `find_symbol_usages` calls. Three seed sources covered:
@@ -125,7 +129,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.7...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v0.0.8...HEAD
+[0.0.8]: https://github.com/zohaib3249/cortex/compare/v0.0.7...v0.0.8
 [0.0.7]: https://github.com/zohaib3249/cortex/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/zohaib3249/cortex/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/zohaib3249/cortex/compare/v0.0.4...v0.0.5
