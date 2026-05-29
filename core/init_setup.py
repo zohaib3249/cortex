@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
-import curses
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import click
+
+# curses is Unix-only — `import curses` itself raises ModuleNotFoundError
+# on Windows (`No module named '_curses'`). Guard so the rest of cortex
+# can still be imported on Windows; _checkbox_picker falls back to a
+# plain numbered prompt when curses is missing.
+try:
+    import curses  # type: ignore[import-not-found]
+    _HAS_CURSES = True
+except Exception:
+    curses = None  # type: ignore[assignment]
+    _HAS_CURSES = False
 
 from core.config_paths import CONFIG_IN_CORTEX
 
@@ -96,6 +106,42 @@ def _parse_skills_input(raw: str, available: list[str]) -> list[str]:
     return picked
 
 
+def _plain_picker(items: list[str], title: str = "") -> list[str]:
+    """Fallback for environments without curses (Windows) or non-tty
+    stdin/stdout (piped, CI). Lists items and prompts for either:
+      - ENTER / 'all' → keep all
+      - 'none'        → keep nothing
+      - '1,3,5'       → keep only those indices (1-based)
+    """
+    if title:
+        click.echo(title)
+    for i, name in enumerate(items, 1):
+        click.echo(f"  {i}. {name}")
+    raw = click.prompt(
+        "Skills to enable (ENTER=all, 'none', or comma-separated numbers)",
+        default="",
+        show_default=False,
+    ).strip().lower()
+    if not raw or raw == "all":
+        return list(items)
+    if raw == "none":
+        return []
+    picked: list[str] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            idx = int(part)
+        except ValueError:
+            continue
+        if 1 <= idx <= len(items):
+            name = items[idx - 1]
+            if name not in picked:
+                picked.append(name)
+    return picked
+
+
 def _checkbox_picker(items: list[str], title: str = "") -> list[str]:
     """Arrow-key + space checkbox picker. All items pre-selected ([*]).
 
@@ -114,9 +160,10 @@ def _checkbox_picker(items: list[str], title: str = "") -> list[str]:
     if not items:
         return []
 
-    # Non-interactive fallback (piped stdin / CI)
-    if not sys.stdout.isatty() or not sys.stdin.isatty():
-        return list(items)
+    # Non-interactive fallback (piped stdin / CI) OR no curses module
+    # (Windows). Either way, drop into the plain-text picker.
+    if not _HAS_CURSES or not sys.stdout.isatty() or not sys.stdin.isatty():
+        return _plain_picker(items, title=title)
 
     selected = [True] * len(items)
     cursor = 0

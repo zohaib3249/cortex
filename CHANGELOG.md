@@ -4,7 +4,11 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed — Windows compatibility
+
+- **`import curses` no longer crashes the whole CLI on Windows.** `core/init_setup.py` now guards the import with a try/except and falls back to a plain numbered picker (`ENTER=all / none / 1,3,5`) when curses isn't available. `windows-curses>=2.3` is also declared as a `sys_platform == 'win32'` dependency in `pyproject.toml`, so the curses path works on Windows once the package is installed.
+- **MCP `serve_stdio` no longer raises `NotImplementedError` on Windows.** `loop.connect_read_pipe(sys.stdin)` is Unix-only on the default ProactorEventLoop. Replaced with `loop.run_in_executor(None, sys.stdin.readline)` — a worker thread blocks on stdin, freeing the event loop for everything else. Works identically on macOS / Linux (verified: 1.57s to MCP initialize on ecom).
+- **`ShutdownHandler.install_signal_handlers` no longer raises `NotImplementedError` on Windows.** `loop.add_signal_handler` isn't supported on either Windows event loop; the handler now falls back to `signal.signal()` with a `call_soon_threadsafe` dispatch into the loop.
 
 ## [1.0.2] — 2026-05-28
 

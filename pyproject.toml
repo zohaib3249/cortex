@@ -25,6 +25,9 @@ dependencies = [
     "click>=8.1",
     "rich>=13.0",
     "pydantic>=2.7",
+    # Windows ships no `_curses`; this PyPI shim provides it so the
+    # interactive `cortex init` picker works on Windows the same as Unix.
+    "windows-curses>=2.3; sys_platform == 'win32'",
 ]
 
 [project.urls]

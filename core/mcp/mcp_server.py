@@ -124,18 +124,21 @@ class McpServer:
         self._running = True
         self._stdout_lock = asyncio.Lock()
         loop = asyncio.get_event_loop()
-        reader = asyncio.StreamReader()
-        protocol = asyncio.StreamReaderProtocol(reader)
-        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
 
+        # Cross-platform stdin reader. `loop.connect_read_pipe(sys.stdin)`
+        # works on Unix but fails on Windows's default ProactorEventLoop
+        # ("NotImplementedError"); a worker thread doing blocking
+        # `sys.stdin.readline()` works on both. The buffer is unbounded
+        # because MCP clients send one short message per JSON-RPC call,
+        # not high-throughput streams.
         logger.info("MCP stdio server ready")
 
         while self._running:
             try:
-                line = await reader.readline()
+                line = await loop.run_in_executor(None, sys.stdin.readline)
                 if not line:
                     break
-                msg = json.loads(line.decode("utf-8").strip())
+                msg = json.loads(line.strip())
                 response = await self._handle(msg)
                 if response is not None:
                     out = json.dumps(response) + "\n"
