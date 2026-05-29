@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [1.0.3] — 2026-05-29
+
 ### Fixed — Windows compatibility
 
 - **`import curses` no longer crashes the whole CLI on Windows.** `core/init_setup.py` now guards the import with a try/except and falls back to a plain numbered picker (`ENTER=all / none / 1,3,5`) when curses isn't available. `windows-curses>=2.3` is also declared as a `sys_platform == 'win32'` dependency in `pyproject.toml`, so the curses path works on Windows once the package is installed.
@@ -203,7 +207,8 @@ All notable changes to this project are documented here.
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/zohaib3249/cortex/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/zohaib3249/cortex/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/zohaib3249/cortex/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/zohaib3249/cortex/compare/v0.0.9...v1.0.0
