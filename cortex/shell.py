@@ -306,13 +306,23 @@ exit | quit | q   leave terminal
         cmd = [sys.executable, "-m", "cortex.cli", *args]
         if self._config_opt:
             cmd.extend(["--config", self._config_opt])
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            cwd=str(self.cfg.project_root),
-        )
+        # Detach the spawned daemon from this shell so closing the
+        # interactive shell doesn't kill the daemon.
+        #   POSIX  → `start_new_session=True` (calls setsid())
+        #   Windows → DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, both
+        #             of which are required to fully orphan the child.
+        kwargs: dict = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "cwd": str(self.cfg.project_root),
+        }
+        if sys.platform == "win32":
+            DETACHED_PROCESS = 0x00000008
+            CREATE_NEW_PROCESS_GROUP = 0x00000200
+            kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        subprocess.Popen(cmd, **kwargs)
 
     def _start(self) -> None:
         if self._daemon_running():
