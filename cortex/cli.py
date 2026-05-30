@@ -1311,6 +1311,15 @@ def reindex(full, workers, with_skills, config):
                 )
                 if i % 25 == 0 or i == len(files):
                     _progress(f"  skill pass {i}/{len(files)} files")
+            # Persist the graph snapshot AGAIN after the skill pass —
+            # `run_parallel_reindex` only saves what the core indexer
+            # produced (file/module/function nodes). Skill enrichers
+            # (Django api graph, Next.js routes, Flutter widgets) run
+            # later and would otherwise be lost on the next daemon start.
+            try:
+                graph._storage.maybe_persist_snapshot(force=True)
+            except Exception as e:
+                logger.debug("post-skills graph snapshot save failed: %s", e)
 
         stats = storage.stats()
         gstats = graph.stats()

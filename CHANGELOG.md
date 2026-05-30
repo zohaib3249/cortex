@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added — Flutter graph enricher
+
+Flutter projects had empty dashboards even after a successful reindex because the parser produced rich skill state but never pushed any node into the core graph. Result: 17 graph nodes (only Python `flutter_lldb_helper.py`'s functions), 0 widget clusters, no dashboard graph panel.
+
+- **`FlutterGraphEnricher`** (`skills/flutter/enrichers/flutter_graph_enricher.py`) emits per file: a `FILE` node, a `COMPONENT` node per Dart class (with kind/is_widget/is_freezed metadata), a `METHOD` node per declared method, `INHERITS` edges to bases/mixins/implements, a `URL` node per route, and a `RENDERS` edge from each route to its widget. Mirrors the Django/Next.js enricher pattern.
+- **`FlutterSkill.register()`** now wires the enricher when `core._graph_engine` is available and immediately calls `_replay_persisted_to_graph()` so a plain daemon restart (no full reindex) still hydrates the graph from `skill_blob`.
+- **`FlutterSkill.index_file()`** now calls `enricher.enrich_file()` after parsing so live edits keep the graph in sync without a reindex.
+- **`cortex reindex`** persists the graph snapshot a second time *after* the skill watcher pass. Before this fix, `run_parallel_reindex` saved the snapshot at the end of the core indexer pass (17 nodes for a Flutter repo) and the skill enrichers (875 more nodes) ran later with no save — so daemon restart found an effectively empty snapshot.
+
+Verified on DarziApp: graph went from 17 nodes / 15 edges → **892 nodes / 1048 edges** (1 module + 45 files + 209 components + 601 methods + 20 URLs + 16 fns). Cluster engine then builds **202 feature clusters** off those URL/COMPONENT nodes.
+
 ### Fixed — Flutter/Dart parser correctness
 
 The regex-based Dart parser had several long-standing bugs that surfaced once Flutter projects started indexing properly. Verified on the DarziApp project (46 files, 210 classes):

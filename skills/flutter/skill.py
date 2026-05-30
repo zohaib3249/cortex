@@ -57,6 +57,11 @@ class FlutterSkill(Skill):
         self._core = None
         self._watcher = None
         self._skill_store: SkillIndexStore | None = None
+        # Graph enricher — pushes widgets / routes into the core graph
+        # so the dashboard graph panel and URL/COMPONENT-driven cluster
+        # seeders have something to walk. None when no graph engine is
+        # wired (rare; only tests).
+        self._enricher = None
 
         # keyed by resolved file path
         self._by_file: dict[str, dict] = {}
@@ -84,6 +89,17 @@ class FlutterSkill(Skill):
             self._pubspec = data.get("pubspec", {})
             self._rebuild_indexes()
 
+        # Wire the graph enricher. Without this, the dashboard graph
+        # panel and URL/COMPONENT cluster seeders see nothing for
+        # Flutter projects even when the skill's in-memory state is
+        # fully populated.
+        if hasattr(core, "_graph_engine") and core._graph_engine:
+            from skills.flutter.enrichers.flutter_graph_enricher import FlutterGraphEnricher
+            self._enricher = FlutterGraphEnricher(core._graph_engine._storage)
+            # Replay persisted state so a plain daemon restart (no full
+            # reindex) still produces graph nodes.
+            self._replay_persisted_to_graph()
+
         from core.watcher.dispatcher import get_registry
         from skills.flutter.watchers.flutter_watcher import FlutterWatcher
 
@@ -93,6 +109,19 @@ class FlutterSkill(Skill):
             "flutter skill registered (%d files, %d classes, %d routes)",
             len(self._by_file), len(self._classes), len(self._routes),
         )
+
+    def _replay_persisted_to_graph(self) -> None:
+        """Re-emit graph nodes for every persisted file. Idempotent —
+        the cluster orchestrator skips this when graph URLs/COMPONENTs
+        are already present."""
+        if not self._enricher or not self._by_file:
+            return
+        for file_str, fd in self._by_file.items():
+            try:
+                self._enricher.enrich_file(fd, Path(file_str))
+            except Exception as e:
+                logger.debug("flutter replay enrich %s failed: %s", file_str, e)
+        logger.info("flutter: replayed %d files into graph", len(self._by_file))
 
     def _rebuild_indexes(self) -> None:
         self._classes = {}
@@ -137,6 +166,15 @@ class FlutterSkill(Skill):
         key = str(path.resolve())
         self._by_file[key] = file_data
         self._rebuild_indexes()
+        # Push classes / routes into the core graph. Without this, only
+        # the in-memory skill dict knows about Flutter widgets — the
+        # dashboard graph panel and URL/COMPONENT cluster seeders are
+        # blind.
+        if self._enricher:
+            try:
+                self._enricher.enrich_file(file_data, Path(key))
+            except Exception as e:
+                logger.debug("flutter: enrich %s failed: %s", key, e)
         self._persist()
 
     def index_pubspec(self, path: Path, source: str) -> None:
