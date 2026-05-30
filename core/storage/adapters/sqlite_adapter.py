@@ -11,6 +11,15 @@ _SCHEMA_FILE = Path(__file__).parent.parent / "schema" / "metadata_schema.sql"
 _BUSY_TIMEOUT_MS = 60_000
 _MAX_INIT_ATTEMPTS = 8
 
+# How many times to retry a single write when SQLite says "locked".
+# `busy_timeout` already handles transient contention, but when several
+# cortex processes (cortex start + cortex serve from Cursor + a manual
+# reindex) touch the same DB at once, busy_timeout exhausts and bubbles
+# up an OperationalError. We retry with exponential backoff so the user
+# doesn't see watcher errors for what is recoverable contention.
+_LOCK_RETRY_MAX = 6
+_LOCK_RETRY_BASE_S = 0.10
+
 
 class DatabaseLockedError(sqlite3.OperationalError):
     """SQLite metadata DB is in use by another Cortex process."""
@@ -97,15 +106,47 @@ class SqliteAdapter:
 
     def execute(self, sql: str, params=()) -> sqlite3.Cursor:
         with self._lock:
-            return self.conn.execute(sql, params)
+            return self._with_lock_retry(lambda: self.conn.execute(sql, params))
 
     def executemany(self, sql: str, params) -> sqlite3.Cursor:
         with self._lock:
-            return self.conn.executemany(sql, params)
+            return self._with_lock_retry(lambda: self.conn.executemany(sql, params))
 
     def commit(self) -> None:
         with self._lock:
-            self.conn.commit()
+            self._with_lock_retry(self.conn.commit)
+
+    def _with_lock_retry(self, fn):
+        """Retry an inner DB call when SQLite reports `database is locked`.
+
+        Required when more than one cortex process is writing to the same
+        SQLite file (e.g. `cortex start` daemon + `cortex serve` from
+        Cursor MCP + a manual reindex). `busy_timeout` covers normal
+        contention; this loop covers the case where one of the other
+        processes is mid-batch and holds the WAL writer for longer than
+        the timeout. The lock is released eventually because every
+        writer calls `commit()` within bounded work; this is a backoff,
+        not a hold-forever.
+        """
+        last_err: sqlite3.OperationalError | None = None
+        for attempt in range(_LOCK_RETRY_MAX):
+            try:
+                return fn()
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e).lower():
+                    raise
+                last_err = e
+                # Exponential backoff with mild jitter via attempt count.
+                wait = min(2.0, _LOCK_RETRY_BASE_S * (2**attempt))
+                logger.debug(
+                    "sqlite locked on write (attempt %d/%d), retry in %.2fs",
+                    attempt + 1, _LOCK_RETRY_MAX, wait,
+                )
+                time.sleep(wait)
+        # Exhausted — let the caller decide (cluster worker logs+drops,
+        # indexer logs+drops; both are best-effort writes).
+        assert last_err is not None
+        raise last_err
 
     def close(self) -> None:
         with self._lock:

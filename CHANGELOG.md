@@ -4,6 +4,11 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed — Multi-process SQLite contention + TypeScript delete crash
+
+- **`sqlite3.OperationalError: database is locked` was bubbling out** to indexer and cluster-worker logs whenever the user ran `cortex start` (standalone daemon) AND `cortex serve` (Cursor MCP) AND a manual reindex against the same project — three writers contending on the same SQLite file. `PRAGMA busy_timeout=60_000` covers normal cases, but watcher dispatch + cluster rebuilds at the same time exhaust it. `SqliteAdapter.execute / executemany / commit` now wrap each call in a small exponential-backoff loop (up to 6 retries, capped at 2s each) so transient cross-process contention is absorbed instead of surfaced as an error.
+- **TypeScript watcher crashed with `UnboundLocalError: cannot access local variable 'path'`** on every file delete because `path = Path(event.path)` was assigned AFTER the `event.type == DELETED` branch that already referenced `path`. The local is now bound before the branching.
+
 ### Added — Flutter graph enricher
 
 Flutter projects had empty dashboards even after a successful reindex because the parser produced rich skill state but never pushed any node into the core graph. Result: 17 graph nodes (only Python `flutter_lldb_helper.py`'s functions), 0 widget clusters, no dashboard graph panel.
