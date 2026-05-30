@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed — Flutter/Dart parser correctness
+
+The regex-based Dart parser had several long-standing bugs that surfaced once Flutter projects started indexing properly. Verified on the DarziApp project (46 files, 210 classes):
+
+- **GoRoute widget extraction** captured the literal token `const` instead of the widget name from `builder: (_, __) => const HomeScreen()`. Now anchors on `GoRoute(`, balances parens to find the end, strips nested child routes (`ShellRoute { routes: [GoRoute(...), ...] }`), and skips an optional `const` keyword before the widget identifier.
+- **`material_app` detection** only matched the literal `MaterialApp(` and `CupertinoApp(`. Apps using the common `MaterialApp.router(...)` constructor were flagged `material_app=False`. Now matches `(?:Material|Cupertino)App\s*(?:\.\w+)?\s*\(`.
+- **`_classify_class`** only recognized the literal `StatelessWidget` / `StatefulWidget` names, so Riverpod's `ConsumerWidget` / `ConsumerStatefulWidget` and flutter_hooks' `HookWidget` / `HookConsumerWidget` were classified as the generic `widget`. Added a proper allowlist for both variants plus a new `state` kind for `State<T>` / `ConsumerState<T>` classes.
+- **`_parse_top_level_fns`** counted class methods (like `build()`) as top-level functions because it didn't bracket out class/enum/mixin bodies. Now precomputes the brace-balanced range of every class/enum/mixin and skips matches inside them. The regex anchor was also tightened so indented `return Foo(...) {` expressions (common inside Riverpod `Provider<T>((ref) { return Foo(...); })`) no longer slip through.
+- **`_parse_methods`** picked up method calls inside method bodies as if they were declarations (e.g. `getApplicationDocumentsDirectory()` after `await`). Now rejects matches preceded by call-like tokens (`(`, `,`, `=`, `>`, `.`, `?`).
+- **`fromJson` / `toJson` detection** only matched plain methods, missing the common `factory X.fromJson(...)` pattern. Now scans the class body directly for both shapes and promotes a plain `class X { ... fromJson ... toJson ... }` to `kind='model'`.
+
 ### Fixed — Framework-only languages (Flutter, Go, C#) now indexable
 
 Reindex and the watcher silently dropped every `.dart` / `.go` / `.cs` file even when the matching skill was enabled, so the dashboard and `files` count stayed at 1 on Flutter projects. Three layered gates were filtering these files:

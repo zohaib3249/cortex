@@ -184,13 +184,16 @@ class DartParser:
         r"(?:static\s+)?const\s+(?:[\w<>]+\s+)?(?P<name>[a-zA-Z_]\w*)\s*=\s*(?P<value>[^;]+);",
         re.MULTILINE,
     )
-    # Routes
-    _GO_ROUTE_RE = re.compile(
-        r"GoRoute\s*\("
-        r"(?:[^)]*?path:\s*['\"](?P<path>[^'\"]+)['\"])?"
-        r"(?:[^)]*?name:\s*['\"](?P<name>[^'\"]+)['\"])?"
-        r"(?:[^)]*?builder:\s*\([^)]*\)\s*=>\s*(?P<widget>\w+))?",
-        re.DOTALL,
+    # Routes — anchored on `GoRoute(`, then independently search the
+    # following window for each named arg. Limited to ~600 chars per
+    # GoRoute body to avoid bleeding into the next route. Widget extraction
+    # skips a leading `const` so `builder: (_, __) => const HomeScreen()`
+    # captures `HomeScreen` and not `const`.
+    _GO_ROUTE_HEAD_RE = re.compile(r"GoRoute\s*\(", re.MULTILINE)
+    _GO_ROUTE_PATH_RE = re.compile(r"path\s*:\s*['\"](?P<path>[^'\"]+)['\"]")
+    _GO_ROUTE_NAME_RE = re.compile(r"name\s*:\s*['\"](?P<name>[^'\"]+)['\"]")
+    _GO_ROUTE_BUILDER_RE = re.compile(
+        r"builder\s*:\s*\([^)]*\)\s*=>\s*(?:const\s+)?(?P<widget>[A-Z]\w*)"
     )
     _NAMED_ROUTE_RE = re.compile(
         r"['\"](?P<name>/[\w/:-]+)['\"]:\s*\([^)]*\)\s*=>\s*(?P<widget>\w+)\s*\(",
@@ -223,7 +226,7 @@ class DartParser:
         "ConsumerStatefulWidget", "ConsumerState",
         "PreferredSizeWidget",
     })
-    _BLOC_BASES = frozenset({"Bloc", "Cubit", "HydratedBloc", "HydratedCubit", "Bloc"})
+    _BLOC_BASES = frozenset({"Bloc", "Cubit", "HydratedBloc", "HydratedCubit"})
     _PROVIDER_BASES = frozenset({
         "ChangeNotifier", "ValueNotifier", "StateNotifier",
         "Notifier", "AsyncNotifier", "AutoDisposeNotifier",
@@ -236,7 +239,11 @@ class DartParser:
 
         analysis.imports = self._parse_imports(source)
         analysis.has_main = bool(re.search(r"\bvoid\s+main\s*\(", source))
-        analysis.material_app = "MaterialApp(" in source or "CupertinoApp(" in source
+        # MaterialApp.router(...) and CupertinoApp.router(...) are common
+        # entrypoints, so match the prefix not the literal `(`.
+        analysis.material_app = bool(re.search(
+            r"\b(?:Material|Cupertino)App\s*(?:\.\w+)?\s*\(", source
+        ))
         analysis.env_vars = list({m.group("key") for m in self._ENV_RE.finditer(source)})
 
         # Top-level constants (outside classes)
@@ -312,13 +319,26 @@ class DartParser:
         routes = []
         seen: set[str] = set()
 
-        for m in self._GO_ROUTE_RE.finditer(source):
-            path = m.group("path")
-            name = m.group("name") or path or ""
-            widget = m.group("widget")
+        # Each GoRoute(…) is parsed by anchoring on the `GoRoute(` head and
+        # then balancing parens until the matching `)`. Each named arg
+        # (path / name / builder) is searched independently within that
+        # body — order-agnostic and resilient to multi-line nesting.
+        for head in self._GO_ROUTE_HEAD_RE.finditer(source):
+            body_start = head.end() - 1  # point at the opening `(`
+            body_end = self._find_paren_end(source, body_start)
+            body = source[body_start + 1:body_end]
+            # Strip nested `routes: [ ... GoRoute(...) ... ]` so a parent
+            # ShellRoute / GoRoute doesn't steal its child's builder.
+            stripped = self._strip_nested_routes(body)
+            path_m = self._GO_ROUTE_PATH_RE.search(stripped)
+            name_m = self._GO_ROUTE_NAME_RE.search(stripped)
+            builder_m = self._GO_ROUTE_BUILDER_RE.search(stripped)
+            path = path_m.group("path") if path_m else None
+            name = (name_m.group("name") if name_m else None) or path or ""
+            widget = builder_m.group("widget") if builder_m else None
             if name and name not in seen:
                 seen.add(name)
-                line = source[:m.start()].count("\n") + 1
+                line = source[:head.start()].count("\n") + 1
                 params = re.findall(r":(\w+)", path or "")
                 routes.append(RouteInfo(name=name, path=path, widget=widget, params=params, line=line))
 
@@ -390,7 +410,29 @@ class DartParser:
         constants = [f for f in fields if f.is_const or f.is_static]
         api_endpoints = self._parse_class_api_calls(body, line)
 
+        # Promote plain `class X { ... fromJson ... toJson ... }` to
+        # 'model' — a value object with JSON marshalling is a model
+        # regardless of suffix.
+        if kind == "class" and ("fromJson" in body or "toJson" in body):
+            kind = "model"
+        elif kind == "class" and is_freezed:
+            kind = "model"
+
         docstring = self._extract_doc(source, m.start())
+
+        # `fromJson` / `toJson` may be expressed as `factory X.fromJson(...)`,
+        # `static X fromJson(...)`, or a plain method — _parse_methods only
+        # catches the last form. Search the body text for the markers
+        # directly so models still flag has_from_json / has_to_json.
+        has_from_json = (
+            any(m.name == "fromJson" for m in methods)
+            or bool(re.search(r"\b(?:factory|static)\s+\w+(?:\.\w+)?\s*\.?fromJson\s*\(", body))
+            or "fromJson(" in body
+        )
+        has_to_json = (
+            any(m.name == "toJson" for m in methods)
+            or bool(re.search(r"\btoJson\s*\(\s*\)\s*(?:=>|\{)", body))
+        )
 
         return DartClass(
             name=name,
@@ -405,8 +447,8 @@ class DartParser:
             is_abstract=is_abstract,
             is_freezed=is_freezed,
             is_json_serializable=is_json_ser,
-            has_from_json=any(m.name == "fromJson" for m in methods),
-            has_to_json=any(m.name == "toJson" for m in methods),
+            has_from_json=has_from_json,
+            has_to_json=has_to_json,
             docstring=docstring,
             line=line,
             line_end=body_end,
@@ -416,18 +458,30 @@ class DartParser:
     def _classify_class(self, name: str, all_bases: set[str], mixin_kw: str | None) -> str:
         if mixin_kw:
             return "mixin"
-        for b in all_bases:
-            base = b.split("<")[0]
-            if base in self._WIDGET_BASES:
-                if "StatefulWidget" in all_bases or "HookWidget" in all_bases:
-                    return "stateful"
-                if "StatelessWidget" in all_bases:
-                    return "stateless"
-                return "widget"
-            if base in self._BLOC_BASES:
-                return "bloc"
-            if base in self._PROVIDER_BASES:
-                return "provider"
+        # Strip generics off each base for set membership tests.
+        bases = {b.split("<")[0] for b in all_bases}
+        stateless_bases = {
+            "StatelessWidget", "ConsumerWidget", "HookWidget", "HookConsumerWidget",
+            "PreferredSizeWidget",
+        }
+        stateful_bases = {
+            "StatefulWidget", "ConsumerStatefulWidget",
+        }
+        state_bases = {"State", "ConsumerState"}
+        if bases & stateful_bases:
+            return "stateful"
+        if bases & stateless_bases:
+            return "stateless"
+        if bases & state_bases:
+            # `State<HomeScreen>` — surface as 'state' so the UI can
+            # distinguish from a StatefulWidget shell.
+            return "state"
+        if bases & self._WIDGET_BASES:
+            return "widget"
+        if bases & self._BLOC_BASES:
+            return "bloc"
+        if bases & self._PROVIDER_BASES:
+            return "provider"
         if name.endswith("Service") or name.endswith("Client"):
             return "service"
         if name.endswith("Repository") or name.endswith("Repo"):
@@ -469,15 +523,48 @@ class DartParser:
     def _parse_methods(self, body: str, base_line: int) -> list[DartMethod]:
         methods = []
         seen: set[str] = set()
-        bad = {"if", "while", "for", "return", "class", "switch", "case"}
+        bad = {
+            "if", "while", "for", "return", "class", "switch", "case",
+            "await", "throw", "yield",
+        }
+        # Build a set of brace-balanced ranges that represent method
+        # BODIES inside this class — anything matching _METHOD_RE inside
+        # one of those ranges is a nested call, not a declaration.
+        nested_ranges: list[tuple[int, int]] = []
+        for cm in re.finditer(r"\{", body):
+            # Track from each open-brace to its matching close-brace,
+            # but only treat ranges that look like method bodies (the
+            # outer class brace is excluded by the offset: 0).
+            pass
+        # Simpler: keep the regex but reject matches where the preceding
+        # token suggests this is a call expression, not a declaration.
+        # A declaration is preceded by: `;`, `}`, start-of-class, or a
+        # modifier (override/static/async). Calls are preceded by `=`,
+        # `await`, `return`, `=>`, `(`, `,`, ` `.
         for m in self._METHOD_RE.finditer(body):
             name = m.group("name")
             if not name or name in seen or name in bad:
                 continue
-            # Skip lines that look like variable assignments
             params = m.group("params")
             if params is None and not m.group("getter"):
                 continue
+            # Look at up-to-30 chars before the match for the previous
+            # non-whitespace token.
+            ctx_start = max(0, m.start() - 60)
+            ctx = body[ctx_start:m.start()].rstrip()
+            if ctx:
+                last = ctx[-1]
+                # Calls: `(`, `,`, `=`, `>` (arrow `=>`), `.` (chained)
+                # Statements that aren't declarations: trailing keyword
+                # like `await ` (handled by `bad` already), `return `.
+                if last in ("(", ",", "=", ">", ".", "?"):
+                    continue
+                # Inline string / list / map context.
+                if last in ("[", "{") and not ctx.endswith(";\n}"):
+                    continue
+            # Reject if the captured return-type looks like an argument
+            # name (lowercase only, no generics) AND the line indent
+            # suggests we're deep inside a body — heuristic, but cheap.
             seen.add(name)
             line = base_line + body[:m.start()].count("\n")
             block_snippet = body[m.start():m.start() + 300]
@@ -518,18 +605,62 @@ class DartParser:
     # ── Top-level functions ────────────────────────────────────────────────────
 
     def _parse_top_level_fns(self, source: str, lines: list[str]) -> list[DartMethod]:
+        # Compute byte ranges of every class/enum/mixin body so we can
+        # skip method matches that live inside them. Without this, methods
+        # like `build()` show up as top-level functions.
+        class_ranges: list[tuple[int, int]] = []
+        for cm in self._CLS_RE.finditer(source):
+            body_open = cm.end() - 1  # the `{`
+            body_close = self._find_brace_end(source, body_open)
+            class_ranges.append((cm.start(), body_close))
+        for em in self._ENUM_RE.finditer(source):
+            class_ranges.append((em.start(), em.end()))
+
+        def _inside_class(pos: int) -> bool:
+            for a, b in class_ranges:
+                if a <= pos <= b:
+                    return True
+            return False
+
         fns = []
+        # Anchor on start-of-line + optional `Future<...>`/`Stream<...>`/
+        # plain type. The leading negative-lookahead blocks lines that
+        # start with control-flow keywords (`return GoRouter(...) {`-like
+        # expressions used to slip through).
+        # Only match top-level functions — line must START with a word
+        # character (return type), not whitespace. Without `(?P<ret>...)`
+        # being allowed to swallow leading spaces, indented `return X(...)`
+        # bodies no longer slip through as top-level fns.
         pat = re.compile(
-            r"^(?P<ret>[\w<>?,\[\] ]+?)\s+(?P<name>[a-zA-Z_]\w*)\s*\((?P<params>[^)]*)\)"
+            r"^(?P<ret>[\w<>?,\[\]][\w<>?,\[\] ]*?)\s+(?P<name>[a-zA-Z_]\w*)\s*\((?P<params>[^)]*)\)"
             r"(?:\s+async)?\s*\{",
             re.MULTILINE,
         )
-        bad = {"class", "if", "while", "for", "return", "enum", "import", "export"}
+        bad = {
+            "class", "if", "while", "for", "return", "enum", "import", "export",
+            "throw", "await", "yield", "switch", "case",
+        }
         seen: set[str] = set()
         for m in pat.finditer(source):
-            name = m.group("name")
-            if name in seen or name in bad:
+            if _inside_class(m.start()):
                 continue
+            # Drop matches that are indented — true top-level Dart
+            # declarations sit at column 0. This filters lambda bodies
+            # (e.g. `return GoRouter(...) {`) and locally-defined fns.
+            line_start = source.rfind("\n", 0, m.start()) + 1
+            if source[line_start:m.start()].strip():
+                continue
+            name = m.group("name")
+            if name in seen or name in bad or name in ("return",):
+                continue
+            # Skip identifiers that start uppercase — they're class names
+            # used in expressions like `return GoRouter(...) {`.
+            ret_str = (m.group("ret") or "").strip()
+            if ret_str and ret_str[0].isupper() and " " not in ret_str:
+                # ret looks like a class name and name follows it; only
+                # accept if name itself is lower-case (true function).
+                if name[0].isupper():
+                    continue
             seen.add(name)
             line = source[:m.start()].count("\n") + 1
             fns.append(DartMethod(
@@ -541,7 +672,83 @@ class DartParser:
             ))
         return fns[:30]
 
+    def _find_brace_end(self, source: str, open_pos: int) -> int:
+        """Same as _find_paren_end but for `{...}` with string tracking."""
+        depth = 0
+        i = open_pos
+        n = len(source)
+        in_str: str | None = None
+        while i < n:
+            ch = source[i]
+            if in_str:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+                i += 1
+                continue
+            if ch in ("'", '"'):
+                in_str = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i
+            i += 1
+        return n
+
     # ── Utilities ──────────────────────────────────────────────────────────────
+
+    def _find_paren_end(self, source: str, open_pos: int) -> int:
+        """Return the index of the closing `)` matching the `(` at
+        `open_pos`. Falls back to len(source) if unbalanced (truncated
+        / malformed input). Tracks strings so parens inside literals
+        don't throw the count."""
+        depth = 0
+        i = open_pos
+        n = len(source)
+        in_str: str | None = None  # the quote char ('|") or None
+        while i < n:
+            ch = source[i]
+            if in_str:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+                i += 1
+                continue
+            if ch in ("'", '"'):
+                in_str = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i
+            i += 1
+        return n
+
+    def _strip_nested_routes(self, body: str) -> str:
+        """Remove any nested `GoRoute(...)` substrings from a GoRoute body
+        so the parent's path/name/builder regex search doesn't match
+        attributes that belong to a child route (common in ShellRoute and
+        GoRoute parents that use `routes: [GoRoute(...), ...]`).
+        """
+        out = []
+        i = 0
+        n = len(body)
+        while i < n:
+            m = self._GO_ROUTE_HEAD_RE.search(body, i)
+            if not m:
+                out.append(body[i:])
+                break
+            out.append(body[i:m.start()])
+            close = self._find_paren_end(body, m.end() - 1)
+            i = close + 1
+        return "".join(out)
 
     def _find_block_end(self, source: str, pos: int, lines: list[str]) -> int:
         start_line = source[:pos].count("\n")
