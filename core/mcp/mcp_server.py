@@ -160,10 +160,14 @@ class McpServer:
         msg_id = msg.get("id")
 
         if method == "initialize":
+            try:
+                _ver = __import__("cortex").__version__
+            except Exception:
+                _ver = "0.0.0"
             return self._ok(msg_id, {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cortex", "version": __import__("cortex").__version__},
+                "serverInfo": {"name": "cortex", "version": _ver},
             })
 
         if method == "tools/list":
