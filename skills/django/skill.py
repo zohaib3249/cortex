@@ -62,21 +62,26 @@ class DjangoSkill(Skill):
         self._skill_store = SkillIndexStore(root)
         self._load_persisted()
 
-        from skills.django.watchers.django_watcher import DjangoWatcher
-        from core.watcher.dispatcher import get_registry
+        # See LoaderCore.passive — when another cortex process owns the
+        # repo, skip our watcher registration and graph replay so we
+        # don't double-write or contend on SQLite.
+        passive = bool(getattr(core, "passive", False))
 
-        self._watcher = DjangoWatcher(self)
-        get_registry().register(self._watcher.on_file_change)
+        if not passive:
+            from skills.django.watchers.django_watcher import DjangoWatcher
+            from core.watcher.dispatcher import get_registry
 
-        if hasattr(core, "_graph_engine") and core._graph_engine:
-            from skills.django.enrichers.api_graph_enricher import ApiGraphEnricher
-            from skills.django.enrichers.model_graph_enricher import ModelGraphEnricher
-            self._api_enricher = ApiGraphEnricher(core._graph_engine.api)
-            self._model_enricher = ModelGraphEnricher(core._graph_engine._storage)
-            # After enrichers exist, replay persisted indexes into the graph so
-            # URL/ViewSet/Serializer/Model nodes are present on daemon restart
-            # WITHOUT requiring a full reindex of every .py file.
-            self._replay_persisted_to_graph()
+            self._watcher = DjangoWatcher(self)
+            get_registry().register(self._watcher.on_file_change)
+
+            if hasattr(core, "_graph_engine") and core._graph_engine:
+                from skills.django.enrichers.api_graph_enricher import ApiGraphEnricher
+                from skills.django.enrichers.model_graph_enricher import ModelGraphEnricher
+                self._api_enricher = ApiGraphEnricher(core._graph_engine.api)
+                self._model_enricher = ModelGraphEnricher(core._graph_engine._storage)
+                self._replay_persisted_to_graph()
+        else:
+            logger.info("django skill registered passively — daemon owns writes")
 
     def _load_persisted(self) -> None:
         if not self._skill_store:

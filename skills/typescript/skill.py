@@ -40,6 +40,13 @@ class TypeScriptSkill(Skill):
             self._by_file = data.get("files", {})
             self._rebuild()
 
+        if bool(getattr(core, "passive", False)):
+            logger.info(
+                "typescript skill registered passively (%d files pre-loaded)",
+                len(self._by_file),
+            )
+            return
+
         from core.watcher.dispatcher import get_registry
         from skills.typescript.watchers.typescript_watcher import TypeScriptWatcher
 

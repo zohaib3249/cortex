@@ -49,6 +49,13 @@ class CSharpSkill(Skill):
             self._by_file = data.get("files", {})
             self._rebuild_indexes()
 
+        if bool(getattr(core, "passive", False)):
+            logger.info(
+                "csharp skill registered passively (%d files pre-loaded)",
+                len(self._by_file),
+            )
+            return
+
         from core.watcher.dispatcher import get_registry
         from skills.csharp.watchers.csharp_watcher import CSharpWatcher
 

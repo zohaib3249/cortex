@@ -40,6 +40,13 @@ class FastApiSkill(Skill):
             self._by_file = data.get("files", {})
             self._rebuild_indexes()
 
+        if bool(getattr(core, "passive", False)):
+            logger.info(
+                "fastapi skill registered passively (%d files pre-loaded)",
+                len(self._by_file),
+            )
+            return
+
         from core.watcher.dispatcher import get_registry
         from skills.fastapi.watchers.fastapi_watcher import FastApiWatcher
 

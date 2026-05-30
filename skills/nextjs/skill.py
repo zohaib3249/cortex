@@ -46,20 +46,21 @@ class NextjsSkill(Skill):
             self._server_actions = data.get("server_actions", [])
             self._api_routes = data.get("api_routes", [])
 
-        from core.watcher.dispatcher import get_registry
-        from skills.nextjs.watchers.nextjs_watcher import NextjsWatcher
+        passive = bool(getattr(core, "passive", False))
 
-        self._watcher = NextjsWatcher(self)
-        get_registry().register(self._watcher.on_file_change)
+        if not passive:
+            from core.watcher.dispatcher import get_registry
+            from skills.nextjs.watchers.nextjs_watcher import NextjsWatcher
 
-        if hasattr(core, "_graph_engine") and core._graph_engine:
-            from skills.nextjs.enrichers.route_graph_enricher import RouteGraphEnricher
-            self._enricher = RouteGraphEnricher(core._graph_engine._storage)
-            # Replay persisted routes into the graph so URL nodes are present
-            # after a regular daemon restart (no full reindex needed). Without
-            # this, RouteGraphEnricher.enrich_route only fires when the watcher
-            # parses the file — once missed, the URL node is gone forever.
-            self._replay_persisted_to_graph()
+            self._watcher = NextjsWatcher(self)
+            get_registry().register(self._watcher.on_file_change)
+
+            if hasattr(core, "_graph_engine") and core._graph_engine:
+                from skills.nextjs.enrichers.route_graph_enricher import RouteGraphEnricher
+                self._enricher = RouteGraphEnricher(core._graph_engine._storage)
+                self._replay_persisted_to_graph()
+        else:
+            logger.info("nextjs skill registered passively — daemon owns writes")
 
     def _replay_persisted_to_graph(self) -> None:
         """Upsert URL nodes + file→URL EXPOSES edges from `self._routes`."""

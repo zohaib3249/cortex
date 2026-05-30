@@ -50,6 +50,13 @@ class GoSkill(Skill):
             self._by_file = data.get("files", {})
             self._rebuild_indexes()
 
+        if bool(getattr(core, "passive", False)):
+            logger.info(
+                "golang skill registered passively (%d files pre-loaded)",
+                len(self._by_file),
+            )
+            return
+
         from core.watcher.dispatcher import get_registry
         from skills.golang.watchers.go_watcher import GoWatcher
 

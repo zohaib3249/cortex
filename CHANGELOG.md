@@ -4,9 +4,20 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added — Passive `cortex serve` when a daemon already owns the repo
+
+Eliminates the root cause of `database is locked` errors instead of just absorbing them. When `cortex serve` (typically Cursor MCP) starts and detects an existing `cortex start` daemon for the same repo, it now goes **passive**: skills load into memory for MCP query handlers, but every writer path is disabled (no watcher subscription, no cluster engine, no graph replay, no skill-blob writes, no legacy-JSON purge).
+
+- **`LoaderCore` gained a `passive` flag** which each skill's `register()` checks. When set, the skill skips `get_registry().register(...)` (no dispatcher subscription), `enricher = ...` (no graph writes), and `_replay_persisted_to_graph()` (daemon already did it). State is still loaded from `skill_blob` so MCP tool handlers can answer queries normally.
+- **`cortex serve` daemon detection** is PID-file driven (authoritative). It finds the daemon's actual listening port via `port_for_pid()` even when the daemon has fallen back to a non-preferred port, then verifies identity via `/api/status.repo_path`.
+- **Watcher + cluster engine startup are gated** behind `not passive_mode` in the warmup pipeline.
+- Verified on DarziApp with a running `cortex start`: a fresh `cortex serve` logs `daemon (PID …) already owns DarziApp on :7071 — running passive (MCP only, no watcher / cluster engine / skill writers)` and serves 32 MCP tools including `list_flutter_widgets` against the shared SQLite without any DB-locked errors.
+
+Patched skills: flutter, django, nextjs, celery, react, fastapi, csharp, golang, typescript, python.
+
 ### Fixed — Multi-process SQLite contention + TypeScript delete crash
 
-- **`sqlite3.OperationalError: database is locked` was bubbling out** to indexer and cluster-worker logs whenever the user ran `cortex start` (standalone daemon) AND `cortex serve` (Cursor MCP) AND a manual reindex against the same project — three writers contending on the same SQLite file. `PRAGMA busy_timeout=60_000` covers normal cases, but watcher dispatch + cluster rebuilds at the same time exhaust it. `SqliteAdapter.execute / executemany / commit` now wrap each call in a small exponential-backoff loop (up to 6 retries, capped at 2s each) so transient cross-process contention is absorbed instead of surfaced as an error.
+- **`sqlite3.OperationalError: database is locked` was bubbling out** to indexer and cluster-worker logs whenever the user ran `cortex start` (standalone daemon) AND `cortex serve` (Cursor MCP) AND a manual reindex against the same project — three writers contending on the same SQLite file. `PRAGMA busy_timeout=60_000` covers normal cases, but watcher dispatch + cluster rebuilds at the same time exhaust it. `SqliteAdapter.execute / executemany / commit` now wrap each call in a small exponential-backoff loop (up to 6 retries, capped at 2s each) so transient cross-process contention is absorbed instead of surfaced as an error. Combined with passive-mode `cortex serve` above, this is now a defence-in-depth backstop rather than the primary fix.
 - **TypeScript watcher crashed with `UnboundLocalError: cannot access local variable 'path'`** on every file delete because `path = Path(event.path)` was assigned AFTER the `event.type == DELETED` branch that already referenced `path`. The local is now bound before the branching.
 
 ### Added — Flutter graph enricher

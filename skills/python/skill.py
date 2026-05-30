@@ -16,6 +16,10 @@ class PythonSkill(Skill):
     def register(self, core) -> None:
         self._core = core
 
+        if bool(getattr(core, "passive", False)):
+            # No watcher, no enricher — the active daemon owns writes.
+            return
+
         from core.watcher.dispatcher import get_registry
         from skills.python.watchers.python_watcher import PythonWatcher
         from pathlib import Path

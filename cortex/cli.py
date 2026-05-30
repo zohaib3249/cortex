@@ -1382,18 +1382,69 @@ def serve(config, with_http):
             overwrite=False,
         )
 
+        # ── Daemon detection ─────────────────────────────────────────
+        # If another cortex process (typically `cortex start`) already
+        # owns this repo, we go *passive*: load skills into memory for
+        # MCP query handlers but skip every writer path (watcher,
+        # cluster engine, graph replay, structured SQLite writes,
+        # legacy-JSON purge). Without this, two cortex processes
+        # contend on the same metadata.db and the user sees
+        # `database is locked` errors plus duplicated work.
+        #
+        # Detection: read the PID file (authoritative). If the PID is
+        # alive, resolve which port it actually listens on (it may have
+        # fallen back from the configured `preferred` port) and verify
+        # identity via /api/status.repo_path.
+        passive_mode = False
+        try:
+            from core.daemon.pid import PidFile
+            from core.daemon.pid_port import port_for_pid
+            from core.http.port_check import (
+                cortex_repo_on_port, is_cortex_http_running,
+            )
+            from pathlib import Path as _Path
+
+            pid_file = PidFile(cfg.daemon.pid_file)
+            pid = pid_file.read()
+            if pid is not None and pid_file.is_running():
+                # Find the actual port: try the configured one first,
+                # then fall back to scanning the live PID's sockets.
+                daemon_port: int | None = None
+                if is_cortex_http_running(preferred):
+                    daemon_port = preferred
+                else:
+                    daemon_port = port_for_pid(pid)
+                if daemon_port and is_cortex_http_running(daemon_port):
+                    owner = cortex_repo_on_port(daemon_port)
+                    ours = str(_Path(cfg.repo_path).resolve())
+                    if owner and str(_Path(owner).resolve()) == ours:
+                        passive_mode = True
+                        # WARNING level so the user sees it under
+                        # serve's default warning-only stderr config.
+                        logging.getLogger(__name__).warning(
+                            "cortex serve: daemon (PID %s) already owns %s "
+                            "on :%s — running passive (MCP only, no watcher "
+                            "/ cluster engine / skill writers)",
+                            pid, cfg.project_name, daemon_port,
+                        )
+        except Exception as e:
+            logging.getLogger(__name__).debug(
+                "passive-mode probe failed (assuming active): %s", e
+            )
+
         storage = StorageManager(cfg.storage)
         await storage.initialize()
-        try:
-            from core.storage.skill_index import purge_legacy_json
-            purge_legacy_json(cfg.project_root)
-        except Exception as e:
-            logging.getLogger(__name__).warning(
-                "legacy skill_index cleanup failed: %s", e
-            )
+        if not passive_mode:
+            try:
+                from core.storage.skill_index import purge_legacy_json
+                purge_legacy_json(cfg.project_root)
+            except Exception as e:
+                logging.getLogger(__name__).warning(
+                    "legacy skill_index cleanup failed: %s", e
+                )
         graph = GraphEngine(cfg.storage)
         graph.initialize()
-        core = LoaderCore(cfg, storage, graph)
+        core = LoaderCore(cfg, storage, graph, passive=passive_mode)
         # Empty skill_loader at construction; load_all() runs in the
         # background task below. The MCP server only needs core + cluster
         # + redundancy tools for `initialize` to return — skill tools are
@@ -1469,25 +1520,29 @@ def serve(config, with_http):
                     "background skill_loader.load_all() failed: %s", e, exc_info=True,
                 )
 
-            # Watcher needs skill_loader registered, so it runs AFTER skills load.
-            dispatcher = Dispatcher(
-                ParserEngine(),
-                MetadataEngine(storage, graph),
-                skill_loader,
-            )
-            watcher = FileWatcher(
-                repo_path=cfg.repo_path,
-                debounce_ms=cfg.watcher.debounce_ms,
-                ignore_patterns=cfg.watcher.ignore,
-                dispatcher=dispatcher,
-                storage=storage,
-                active_skills=cfg.skills,
-            )
-            watcher_task = asyncio.create_task(watcher.run(), name="cortex-watcher")
+            # In passive mode (another cortex owns the repo) we do NOT
+            # start our own watcher or cluster engine. The daemon handles
+            # both; our role is just to relay MCP queries against the
+            # shared SQLite + graph snapshot.
+            if not passive_mode:
+                dispatcher = Dispatcher(
+                    ParserEngine(),
+                    MetadataEngine(storage, graph),
+                    skill_loader,
+                )
+                watcher = FileWatcher(
+                    repo_path=cfg.repo_path,
+                    debounce_ms=cfg.watcher.debounce_ms,
+                    ignore_patterns=cfg.watcher.ignore,
+                    dispatcher=dispatcher,
+                    storage=storage,
+                    active_skills=cfg.skills,
+                )
+                watcher_task = asyncio.create_task(watcher.run(), name="cortex-watcher")
 
-            await _start_clusters()
+                await _start_clusters()
             readiness["stage"] = "ready"
-            readiness["message"] = "ready"
+            readiness["message"] = "ready (passive)" if passive_mode else "ready"
 
         async def _start_http_server_only():
             """Bind the HTTP port and start uvicorn so /api/status responds

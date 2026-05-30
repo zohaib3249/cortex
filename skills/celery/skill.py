@@ -34,6 +34,13 @@ class CelerySkill(Skill):
         self._skill_store = SkillIndexStore(root)
         self._load_persisted()
 
+        if bool(getattr(core, "passive", False)):
+            logger.info(
+                "celery skill registered passively (%d tasks pre-loaded)",
+                len(self._tasks),
+            )
+            return
+
         from core.watcher.dispatcher import get_registry
         from skills.celery.watchers.celery_watcher import CeleryWatcher
 

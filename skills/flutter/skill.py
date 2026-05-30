@@ -89,26 +89,35 @@ class FlutterSkill(Skill):
             self._pubspec = data.get("pubspec", {})
             self._rebuild_indexes()
 
-        # Wire the graph enricher. Without this, the dashboard graph
-        # panel and URL/COMPONENT cluster seeders see nothing for
-        # Flutter projects even when the skill's in-memory state is
-        # fully populated.
-        if hasattr(core, "_graph_engine") and core._graph_engine:
+        # `passive=True` means another cortex process (the daemon)
+        # already owns this repo — we skip the writer + watcher path
+        # entirely and just keep state in memory for MCP query handlers.
+        passive = bool(getattr(core, "passive", False))
+
+        # Wire the graph enricher only when WE own writes. The daemon
+        # has its own enricher running; replaying from this process
+        # would double-write and contend on the graph snapshot.
+        if not passive and hasattr(core, "_graph_engine") and core._graph_engine:
             from skills.flutter.enrichers.flutter_graph_enricher import FlutterGraphEnricher
             self._enricher = FlutterGraphEnricher(core._graph_engine._storage)
-            # Replay persisted state so a plain daemon restart (no full
-            # reindex) still produces graph nodes.
             self._replay_persisted_to_graph()
 
-        from core.watcher.dispatcher import get_registry
-        from skills.flutter.watchers.flutter_watcher import FlutterWatcher
+        if not passive:
+            from core.watcher.dispatcher import get_registry
+            from skills.flutter.watchers.flutter_watcher import FlutterWatcher
 
-        self._watcher = FlutterWatcher(self)
-        get_registry().register(self._watcher.on_file_change)
-        logger.info(
-            "flutter skill registered (%d files, %d classes, %d routes)",
-            len(self._by_file), len(self._classes), len(self._routes),
-        )
+            self._watcher = FlutterWatcher(self)
+            get_registry().register(self._watcher.on_file_change)
+            logger.info(
+                "flutter skill registered (%d files, %d classes, %d routes)",
+                len(self._by_file), len(self._classes), len(self._routes),
+            )
+        else:
+            logger.info(
+                "flutter skill registered passively — daemon owns writes "
+                "(%d files, %d classes loaded from blob)",
+                len(self._by_file), len(self._classes),
+            )
 
     def _replay_persisted_to_graph(self) -> None:
         """Re-emit graph nodes for every persisted file. Idempotent —

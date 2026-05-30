@@ -42,6 +42,10 @@ class ReactSkill(Skill):
             self._by_file = data.get("files", {})
             self._rebuild_indexes()
 
+        if bool(getattr(core, "passive", False)):
+            logger.info("react skill registered passively — daemon owns writes")
+            return
+
         from core.watcher.dispatcher import get_registry
         from skills.react.watchers.react_watcher import ReactWatcher
 
