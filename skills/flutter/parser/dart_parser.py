@@ -79,6 +79,11 @@ class DartClass:
     constants: list[DartField] = field(default_factory=list)
     methods: list[DartMethod] = field(default_factory=list)
     api_endpoints: list[ApiEndpoint] = field(default_factory=list)
+    # Widgets instantiated inside this class's `build()` body. Pulled
+    # from the source via a name-only scan; we don't try to resolve
+    # them to other DartClass entries (the resolver pass in the graph
+    # enricher can do that with the full file index).
+    child_widgets: list[str] = field(default_factory=list)
     is_abstract: bool = False
     is_freezed: bool = False
     is_json_serializable: bool = False
@@ -117,6 +122,77 @@ class ConstantGroup:
 
 
 @dataclass
+class DartExport:
+    """`export 'foo.dart' show X, Y hide Z;` declaration."""
+    uri: str
+    show: list[str] = field(default_factory=list)
+    hide: list[str] = field(default_factory=list)
+    line: int = 0
+
+
+@dataclass
+class DartProvider:
+    """Top-level Riverpod provider declaration.
+
+      final fooProvider = Provider<Type>((ref) => ...);
+      final barProvider = StateNotifierProvider<MyNotifier, MyState>(...);
+      final bazProvider = FutureProvider.autoDispose.family<X, Y>(...);
+
+    `kind` identifies the provider type (Provider, StateProvider,
+    StateNotifierProvider, ChangeNotifierProvider, FutureProvider,
+    StreamProvider, Notifier/AsyncNotifier-based generated, etc.).
+    `generic` captures the type-arg string for downstream display.
+    """
+    name: str
+    kind: str
+    generic: str = ""    # `<Type>` or `<Notifier, State>` (raw text minus angles)
+    is_autodispose: bool = False
+    is_family: bool = False
+    line: int = 0
+
+
+@dataclass
+class DartMixin:
+    """`mixin X on Y, Z { ... }` declaration."""
+    name: str
+    on: list[str] = field(default_factory=list)
+    implements: list[str] = field(default_factory=list)
+    methods: list[DartMethod] = field(default_factory=list)
+    line: int = 0
+    line_end: int = 0
+
+
+@dataclass
+class DartExtension:
+    """`extension X on Y { ... }` declaration. Extension methods are
+    useful for `find-method` lookups even though they're not class
+    members."""
+    name: str
+    on: str
+    methods: list[DartMethod] = field(default_factory=list)
+    line: int = 0
+    line_end: int = 0
+
+
+@dataclass
+class DartEnumValue:
+    """One enum constant. For enhanced enums (Dart 2.17+) the values can
+    take constructor arguments; we capture the raw args text."""
+    name: str
+    args: str = ""
+
+
+@dataclass
+class DartEnumDecl:
+    """Enhanced enum declaration with parsed values."""
+    name: str
+    values: list[DartEnumValue] = field(default_factory=list)
+    line: int = 0
+    line_end: int = 0
+    bases: list[str] = field(default_factory=list)   # `implements X, Y`
+
+
+@dataclass
 class DartFileAnalysis:
     path: str
     imports: list[DartImport] = field(default_factory=list)
@@ -125,7 +201,14 @@ class DartFileAnalysis:
     http_clients: list[HttpClientInfo] = field(default_factory=list)
     top_level_fns: list[DartMethod] = field(default_factory=list)
     top_level_constants: list[DartField] = field(default_factory=list)
+    # `exports` used to be a plain list[str]; preserved for back-compat
+    # while the structured DartExport list lives at `export_decls`.
     exports: list[str] = field(default_factory=list)
+    export_decls: list[DartExport] = field(default_factory=list)
+    providers: list[DartProvider] = field(default_factory=list)
+    mixins: list[DartMixin] = field(default_factory=list)
+    extensions: list[DartExtension] = field(default_factory=list)
+    enums: list[DartEnumDecl] = field(default_factory=list)
     has_main: bool = False
     material_app: bool = False
     env_vars: list[str] = field(default_factory=list)
@@ -220,6 +303,72 @@ class DartParser:
     # Freezed / json_serializable
     _ANNOTATION_RE = re.compile(r"@(?P<ann>\w+(?:\([^)]*\))?)")
 
+    # `export 'foo.dart' [as alias] [show A, B] [hide C, D];`
+    _EXPORT_RE = re.compile(
+        r"^export\s+'(?P<uri>[^']+)'"
+        r"(?:\s+show\s+(?P<show>[^;]+))?"
+        r"(?:\s+hide\s+(?P<hide>[^;]+))?"
+        r"\s*;",
+        re.MULTILINE,
+    )
+
+    # Top-level riverpod provider declaration. Recognizes the common
+    # provider kinds; we keep the `_PROVIDER_RE` non-greedy on the type
+    # parameters to avoid swallowing the `=` on the right.
+    #
+    # Examples matched:
+    #   final fooProvider = Provider<int>((ref) => 1);
+    #   final barProvider = StateNotifierProvider.autoDispose<X, Y>(...);
+    #   final bazProvider = FutureProvider.family<X, int>(...);
+    #   final quxProvider = NotifierProvider.autoDispose<MyNotifier, S>(...);
+    _PROVIDER_RE = re.compile(
+        r"^final\s+(?P<name>\w+Provider)\s*="
+        r"\s*(?P<kind>"
+        r"(?:Provider|StateProvider|StateNotifierProvider|ChangeNotifierProvider"
+        r"|FutureProvider|StreamProvider|NotifierProvider|AsyncNotifierProvider"
+        r"|HookConsumerProvider"
+        r"))"
+        r"(?P<mods>(?:\.(?:autoDispose|family|autoDisposeFamily))*)"
+        r"(?:<(?P<generic>[^>]+)>)?",
+        re.MULTILINE,
+    )
+
+    # `mixin X on Foo, Bar implements Baz { ... }`
+    _MIXIN_RE = re.compile(
+        r"^mixin\s+(?P<name>\w+)"
+        r"(?:<[^>]+>)?"
+        r"(?:\s+on\s+(?P<on>[\w<>, ]+?))?"
+        r"(?:\s+implements\s+(?P<implements>[\w<>, ]+?))?"
+        r"\s*\{",
+        re.MULTILINE,
+    )
+
+    # `extension X<T> on Foo<T> { ... }`. The `on` clause is greedy
+    # enough to capture generic types but stops at `{`.
+    _EXTENSION_RE = re.compile(
+        r"^extension\s+(?P<name>\w+)"
+        r"(?:<[^>]+>)?"
+        r"\s+on\s+(?P<on>[\w<>?, ]+?)"
+        r"\s*\{",
+        re.MULTILINE,
+    )
+
+    # Enhanced enum:  enum Foo implements Bar { a(1), b('x'); ... }
+    # The values portion is followed either by `;` (when methods follow)
+    # or `}` (when it's just bare values).
+    _ENHANCED_ENUM_RE = re.compile(
+        r"^enum\s+(?P<name>\w+)"
+        r"(?:\s+implements\s+(?P<implements>[\w<>, ]+?))?"
+        r"\s*\{(?P<body>[^}]*)\}",
+        re.MULTILINE | re.DOTALL,
+    )
+
+    # Inside an enum body: identifier optionally followed by (...).
+    _ENUM_VALUE_RE = re.compile(
+        r"(?P<name>\w+)(?:\((?P<args>[^)]*)\))?\s*[,;]",
+        re.MULTILINE,
+    )
+
     _WIDGET_BASES = frozenset({
         "StatelessWidget", "StatefulWidget", "State",
         "HookWidget", "HookConsumerWidget", "ConsumerWidget",
@@ -260,14 +409,40 @@ class DartParser:
             cls = self._build_class(m, source, lines, str(path))
             analysis.classes.append(cls)
 
-        # Enums
+        # Enums — parse the *enhanced* form first so we can surface
+        # values+args on the new `enums` list, then fall back to the
+        # simple `_ENUM_RE` for cases the enhanced regex misses.
+        analysis.enums = self._parse_enhanced_enums(source)
+        enum_seen = {e.name for e in analysis.enums}
+        for e in analysis.enums:
+            analysis.classes.append(DartClass(
+                name=e.name,
+                kind="enum",
+                line=e.line,
+                line_end=e.line_end,
+                file=str(path),
+                bases=e.bases,
+            ))
         for m in self._ENUM_RE.finditer(source):
+            if m.group(1) in enum_seen:
+                continue
             analysis.classes.append(DartClass(
                 name=m.group(1),
                 kind="enum",
                 line=source[:m.start()].count("\n") + 1,
                 file=str(path),
             ))
+
+        # Exports — both the structured list and the legacy uri-only one.
+        analysis.export_decls = self._parse_exports(source)
+        analysis.exports = [e.uri for e in analysis.export_decls]
+
+        # Riverpod providers (top-level final ...Provider = ...).
+        analysis.providers = self._parse_providers(source)
+
+        # Mixins + extensions.
+        analysis.mixins = self._parse_mixins(source, lines, str(path))
+        analysis.extensions = self._parse_extensions(source, lines, str(path))
 
         # Top-level functions
         analysis.top_level_fns = self._parse_top_level_fns(source, lines)
@@ -409,6 +584,7 @@ class DartParser:
         methods = self._parse_methods(body, line)
         constants = [f for f in fields if f.is_const or f.is_static]
         api_endpoints = self._parse_class_api_calls(body, line)
+        child_widgets = self._extract_child_widgets(body)
 
         # Promote plain `class X { ... fromJson ... toJson ... }` to
         # 'model' — a value object with JSON marshalling is a model
@@ -444,6 +620,7 @@ class DartParser:
             constants=constants,
             methods=methods,
             api_endpoints=api_endpoints,
+            child_widgets=child_widgets,
             is_abstract=is_abstract,
             is_freezed=is_freezed,
             is_json_serializable=is_json_ser,
@@ -671,6 +848,178 @@ class DartParser:
                 line=line,
             ))
         return fns[:30]
+
+    # ── child-widget tree ────────────────────────────────────────────
+
+    # Known Dart core / non-widget identifiers we never want to flag
+    # as "child widget references". Helps keep the list signal-heavy.
+    _NON_WIDGET_IDENTS = frozenset({
+        # Dart core / async types
+        "Future", "Stream", "List", "Map", "Set", "Iterable", "Duration",
+        "String", "Int", "Double", "Bool", "Object", "Null", "Function",
+        "DateTime", "Uri", "RegExp", "Exception", "Error", "Type",
+        "Symbol", "Record",
+        # Common non-widget Flutter classes that take a constructor call
+        "BuildContext", "WidgetRef", "ChangeNotifier", "ValueNotifier",
+        "ThemeData", "ColorScheme", "TextStyle", "TextTheme", "EdgeInsets",
+        "BorderRadius", "Border", "BorderSide", "BoxShadow", "Decoration",
+        "BoxDecoration", "Offset", "Size", "Rect", "Color", "Colors",
+        "Icons", "Key", "ValueKey", "GlobalKey", "UniqueKey",
+        "MediaQuery", "Navigator", "Scaffold", "Theme", "AlwaysStoppedAnimation",
+        "MaterialState", "WidgetState", "VisualDensity",
+        # Future / Stream sub-types
+        "FutureBuilder", "StreamBuilder",  # actually widgets, but kept above keeps the list small
+        # Type literals / casts
+        "Map<String,", "List<", "Set<",
+    })
+
+    # `Identifier(` — capture the bare name, optional `.named` ctor
+    # suffix, and stop at a non-word boundary. Tolerates whitespace.
+    _CHILD_WIDGET_RE = re.compile(
+        r"(?<![\w$])(?P<name>[A-Z][A-Za-z0-9_]+)\s*\("
+    )
+
+    def _extract_child_widgets(self, body: str) -> list[str]:
+        """Pull out child-widget references from inside a class's
+        `build(...)` body. Best-effort name-scan — won't catch widgets
+        constructed via a helper or factory, but covers the 90% case
+        of direct `WidgetName(...)` constructor calls.
+        """
+        build_body = self._find_build_body(body)
+        if not build_body:
+            return []
+        seen: dict[str, None] = {}  # ordered dedup
+        for m in self._CHILD_WIDGET_RE.finditer(build_body):
+            name = m.group("name")
+            if name in self._NON_WIDGET_IDENTS:
+                continue
+            # Skip ALL_CAPS — usually enum constants or static helpers.
+            if name.isupper():
+                continue
+            seen[name] = None
+        # Cap at 60 to keep the per-widget payload bounded.
+        return list(seen.keys())[:60]
+
+    def _find_build_body(self, class_body: str) -> str | None:
+        """Locate the body of the `build(...)` method inside a class.
+        Returns the source text between its `{` and matching `}`, or
+        `None` if there's no build method.
+        """
+        m = re.search(
+            r"(?:@override\s+)?Widget\s+build\s*\([^)]*\)\s*\{",
+            class_body,
+        )
+        if not m:
+            # Some widgets define `build()` without `Widget` return
+            # type (rare but legal); fall back to a looser match.
+            m = re.search(r"\bbuild\s*\(\s*BuildContext\b[^)]*\)\s*\{", class_body)
+        if not m:
+            return None
+        open_brace = m.end() - 1
+        end = self._find_brace_end(class_body, open_brace)
+        return class_body[open_brace + 1:end]
+
+    # ── exports / providers / mixins / extensions / enums ────────────
+
+    def _parse_exports(self, source: str) -> list["DartExport"]:
+        out: list[DartExport] = []
+        for m in self._EXPORT_RE.finditer(source):
+            show = [s.strip() for s in (m.group("show") or "").split(",") if s.strip()]
+            hide = [s.strip() for s in (m.group("hide") or "").split(",") if s.strip()]
+            out.append(DartExport(
+                uri=m.group("uri"),
+                show=show,
+                hide=hide,
+                line=source[:m.start()].count("\n") + 1,
+            ))
+        return out
+
+    def _parse_providers(self, source: str) -> list["DartProvider"]:
+        out: list[DartProvider] = []
+        for m in self._PROVIDER_RE.finditer(source):
+            mods = m.group("mods") or ""
+            out.append(DartProvider(
+                name=m.group("name"),
+                kind=m.group("kind"),
+                generic=(m.group("generic") or "").strip(),
+                is_autodispose="autoDispose" in mods,
+                is_family="family" in mods or "Family" in mods,
+                line=source[:m.start()].count("\n") + 1,
+            ))
+        # Cap at 200 to bound noise for huge provider libraries.
+        return out[:200]
+
+    def _parse_mixins(
+        self, source: str, lines: list[str], path: str,
+    ) -> list["DartMixin"]:
+        out: list[DartMixin] = []
+        for m in self._MIXIN_RE.finditer(source):
+            line = source[:m.start()].count("\n") + 1
+            body_end = self._find_block_end(source, m.end() - 1, lines)
+            body = "\n".join(lines[line - 1:body_end])
+            on = [s.strip().split("<")[0]
+                  for s in (m.group("on") or "").split(",") if s.strip()]
+            impl = [s.strip().split("<")[0]
+                    for s in (m.group("implements") or "").split(",") if s.strip()]
+            methods = self._parse_methods(body, line)
+            out.append(DartMixin(
+                name=m.group("name"),
+                on=on,
+                implements=impl,
+                methods=methods,
+                line=line,
+                line_end=body_end,
+            ))
+        return out
+
+    def _parse_extensions(
+        self, source: str, lines: list[str], path: str,
+    ) -> list["DartExtension"]:
+        out: list[DartExtension] = []
+        for m in self._EXTENSION_RE.finditer(source):
+            line = source[:m.start()].count("\n") + 1
+            body_end = self._find_block_end(source, m.end() - 1, lines)
+            body = "\n".join(lines[line - 1:body_end])
+            methods = self._parse_methods(body, line)
+            out.append(DartExtension(
+                name=m.group("name"),
+                on=(m.group("on") or "").strip(),
+                methods=methods,
+                line=line,
+                line_end=body_end,
+            ))
+        return out
+
+    def _parse_enhanced_enums(self, source: str) -> list["DartEnumDecl"]:
+        out: list[DartEnumDecl] = []
+        for m in self._ENHANCED_ENUM_RE.finditer(source):
+            line = source[:m.start()].count("\n") + 1
+            # The body may contain a method section after `;` — values
+            # always live BEFORE the first `;` (Dart syntax rule).
+            body = m.group("body") or ""
+            value_text = body.split(";", 1)[0]
+            values: list[DartEnumValue] = []
+            for vm in self._ENUM_VALUE_RE.finditer(value_text + ","):
+                name = vm.group("name").strip()
+                if not name or not name[0].isalpha() and name != "_":
+                    continue
+                # Skip Dart keywords that the loose regex picks up.
+                if name in {"const", "static", "final"}:
+                    continue
+                values.append(DartEnumValue(
+                    name=name,
+                    args=(vm.group("args") or "").strip(),
+                ))
+            impl = [s.strip().split("<")[0]
+                    for s in (m.group("implements") or "").split(",") if s.strip()]
+            out.append(DartEnumDecl(
+                name=m.group("name"),
+                values=values[:64],
+                line=line,
+                line_end=line + body.count("\n"),
+                bases=impl,
+            ))
+        return out
 
     def _find_brace_end(self, source: str, open_pos: int) -> int:
         """Same as _find_paren_end but for `{...}` with string tracking."""

@@ -4,6 +4,35 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added — Deeper Django / Celery / Flutter parsing
+
+Three skill parsers had meaningful gaps that left common-but-important code invisible to the index. Each is now broader:
+
+**Django model parser** (`skills/django/parser/model_parser.py`)
+- **Auto-detects project base classes** — recognition is no longer limited to a hard-coded whitelist (`Model`, `AbstractModel`, …). A class is treated as a model when its base ends in `Model` / `Base` / `Abstract` / `Mixin`, OR it has an inner `class Meta`, OR it defines a `models.XxxField(...)`. Picks up project bases like `BaseModel`, `SoftDeleteModel`, `TenantModel`, etc. without configuration.
+- **Methods** are extracted (`__str__`, `save`, `clean`, `@property`, `@cached_property`, `@classmethod`, `@staticmethod`, async methods) with decorators preserved.
+- **Custom managers** captured: `objects = SoftDeleteManager()`, `objects = MyManager.from_queryset(...)`, `.as_manager()` — each becomes a `ModelManager` entry.
+- **Meta options** are promoted to top-level fields: `is_abstract`, `is_proxy`, `db_table` so downstream consumers don't have to dig into the raw dict.
+- **`to_model`** in relationships now handles string app refs (`'products.Product'`), `'self'`, `settings.AUTH_USER_MODEL`, and arbitrary expressions via `ast.unparse`.
+- Verified: 128 ecom models (up from constant-bound count), 154 methods (14 properties), 3 custom managers, 4 abstract bases.
+
+**Celery task parser** (`skills/celery/parser/task_parser.py`)
+- **Structured retry policy**: `max_retries`, `default_retry_delay`, `retry_backoff`, `retry_backoff_max`, `retry_jitter`, `autoretry_for` (comma-joined exception class names). Surfaced as a nested `retry_policy` dict on every task.
+- **Time / rate limits, ACKs, priority, canonical name**: `time_limit`, `soft_time_limit`, `rate_limit`, `acks_late`, `priority`, `canonical_name` (the Celery `name=` kwarg / registry key).
+- **Celery app instantiation** parsed: `app = Celery('proj', broker=…, backend=…)` becomes a structured `CeleryApp` entry; the old `list[str]` of var names is preserved through a back-compat shim.
+- **Beat schedules** extracted from both shapes: `app.conf.beat_schedule = {…}` dict literals and `sender.add_periodic_task(…)` calls inside `@app.on_after_configure.connect` / `@app.on_after_finalize.connect` handlers.
+- `CelerySkill` gained a new `list_schedules()` method exposing beat entries to MCP tools.
+- Verified: 27 ecom tasks parsed including `index_product` with `retry_policy.max=3, default_retry_delay=30, queue='search', bind=True` correctly captured.
+
+**Flutter / Dart parser** (`skills/flutter/parser/dart_parser.py`)
+- **`export 'foo.dart' show X hide Y;`** parsed into a `DartExport` list; legacy `exports: list[str]` kept for back-compat.
+- **Riverpod top-level providers** detected: `final fooProvider = Provider/StateProvider/StateNotifierProvider/ChangeNotifierProvider/FutureProvider/StreamProvider/NotifierProvider/AsyncNotifierProvider<...>(...)`. Captures `kind`, generic type-args, `autoDispose` and `family` modifiers, and source line.
+- **`mixin X on Y, Z implements W` and `extension X on Y`** declarations parsed as first-class entries with their method lists.
+- **Enhanced enums** (`enum Foo implements Bar { a(1), b('x'); … }`) parsed into `DartEnumDecl` with `DartEnumValue` entries (name + constructor args).
+- **Widget tree** for every widget class: `build()` body scanned for child-widget references (`WidgetName(`) with a curated non-widget exclusion list (`Future`, `List`, `Color`, `EdgeInsets`, etc.). Stored as `child_widgets: list[str]` on each `DartClass`.
+- **`FlutterGraphEnricher`** emits a `RENDERS` edge per child-widget reference, so the dashboard graph and `get_graph_neighbors` MCP queries show widget composition.
+- Verified on DarziApp: 64 files, 171 widgets, 26 routes, 8 providers, 8 enhanced enums, 205 widget classes (179 with child trees, 1179 total child references). Graph: 1242 nodes / 2600 edges (up from 892 / 1048).
+
 ### Added — Passive `cortex serve` when a daemon already owns the repo
 
 Eliminates the root cause of `database is locked` errors instead of just absorbing them. When `cortex serve` (typically Cursor MCP) starts and detects an existing `cortex start` daemon for the same repo, it now goes **passive**: skills load into memory for MCP query handlers, but every writer path is disabled (no watcher subscription, no cluster engine, no graph replay, no skill-blob writes, no legacy-JSON purge).

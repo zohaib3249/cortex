@@ -137,6 +137,21 @@ class FlutterGraphEnricher:
             except Exception:
                 pass
 
+        # widget RENDERS each child widget. The target id uses the
+        # name-only form (`component:?:Name`) because we don't know
+        # which file the child lives in yet; a future resolver pass
+        # can rewrite these to file-qualified ids.
+        for child_name in (cls.get("child_widgets") or []):
+            if not child_name or not isinstance(child_name, str):
+                continue
+            child_id = f"component:?:{child_name}"
+            try:
+                self._store.upsert_edge(Edge(
+                    from_id=comp_id, to_id=child_id, type=EdgeType.RENDERS,
+                ))
+            except Exception:
+                pass
+
     # ── route node + edges ────────────────────────────────────────────
 
     def _enrich_route(self, route: dict, file_str: str, file_id: str) -> None:
