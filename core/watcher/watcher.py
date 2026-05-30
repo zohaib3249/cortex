@@ -58,10 +58,11 @@ class FileWatcher:
         ignore_patterns: list[str],
         dispatcher: Dispatcher,
         storage=None,
+        active_skills: list[str] | None = None,
     ):
         self._repo_path = repo_path
         self._debouncer = Debouncer(debounce_ms)
-        self._ignore = IgnoreRules(ignore_patterns, repo_path)
+        self._ignore = IgnoreRules(ignore_patterns, repo_path, active_skills=active_skills)
         self._dispatcher = dispatcher
         self._storage = storage
         self._observer: Observer | None = None

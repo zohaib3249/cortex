@@ -82,10 +82,32 @@ class ReindexService:
             self._graph.reset_for_reindex()
             meta_engine = MetadataEngine(self._storage, self._graph)
 
-            ignore = IgnoreRules(self._ignore, self._repo_path)
+            ignore = IgnoreRules(self._ignore, self._repo_path, active_skills=self._active_skills)
+            # Same composition as `cortex reindex`: include files claimed
+            # by an active skill even if the core parser doesn't know the
+            # language (Dart, Go, C#).
+            import fnmatch as _fnmatch
+            import importlib as _importlib
+            skill_patterns: list[str] = []
+            for name in (self._active_skills or []):
+                try:
+                    mod = _importlib.import_module(f"skills.{name}.skill")
+                    cls = getattr(mod, "SKILL_CLASS", None)
+                    if cls is None:
+                        continue
+                    skill_patterns.extend(getattr(cls, "file_patterns", []) or [])
+                except Exception:
+                    continue
+
+            def _claimed(p: Path) -> bool:
+                if not skill_patterns:
+                    return False
+                pn = p.name
+                return any(_fnmatch.fnmatch(pn, pat) for pat in skill_patterns)
+
             files = [
                 p for p in ignore.iter_indexable_files()
-                if language_for(p) is not None
+                if language_for(p) is not None or _claimed(p)
             ]
             worker_count = workers if workers > 0 else None
             skills_note = (

@@ -32,6 +32,30 @@ def _parse_file(path: Path) -> tuple[Path, object | None, str | None]:
         return path, None, str(e)
 
 
+# Extension → language label for skill-claimed files registered in the
+# `files` table without going through the core parser. Lowercased suffix
+# is the key; the `name` lookup handles non-extension marker files.
+_EXT_LANG = {
+    ".dart": "dart",
+    ".go": "go",
+    ".cs": "csharp",
+    ".csproj": "csharp",
+}
+_NAME_LANG = {
+    "pubspec.yaml": "dart",
+    "go.mod": "go",
+    "go.sum": "go",
+}
+
+
+def _guess_language(path: Path) -> str:
+    return (
+        _EXT_LANG.get(path.suffix.lower())
+        or _NAME_LANG.get(path.name)
+        or "unknown"
+    )
+
+
 def run_parallel_reindex(
     files: list[Path],
     repo_root: Path,
@@ -73,10 +97,21 @@ def run_parallel_reindex(
                     path, result, err = future.result()
                     progress.tick_file()
 
-                    if err or result is None:
+                    if err:
                         group_err += 1
-                        if err:
-                            logger.debug("reindex parse error %s: %s", path, err)
+                        logger.debug("reindex parse error %s: %s", path, err)
+                        continue
+
+                    if result is None:
+                        # Core parser doesn't know the language — register
+                        # the file in `files` anyway so the dashboard /
+                        # `files` count sees it. The matching skill (e.g.
+                        # Flutter for *.dart) populates its own state in
+                        # the watcher pass that runs later.
+                        lang = _guess_language(path)
+                        with write_lock:
+                            meta_engine._indexer._storage.files.upsert(path, lang)
+                            group_ok += 1
                         continue
 
                     with write_lock:

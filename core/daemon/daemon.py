@@ -123,6 +123,7 @@ class CortexDaemon:
             ignore_patterns=self.config.watcher.ignore,
             dispatcher=dispatcher,
             storage=self._storage_manager,
+            active_skills=self.config.skills,
         )
         self.supervisor.add("watcher", self._watcher.run)
         self.shutdown.register("watcher", self._watcher)

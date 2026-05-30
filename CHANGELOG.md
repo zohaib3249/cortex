@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed — Framework-only languages (Flutter, Go, C#) now indexable
+
+Reindex and the watcher silently dropped every `.dart` / `.go` / `.cs` file even when the matching skill was enabled, so the dashboard and `files` count stayed at 1 on Flutter projects. Three layered gates were filtering these files:
+
+- **`core/watcher/ignore_rules.py`** — `WATCHED_EXTENSIONS` was hard-coded to Python/JS/TS. Added `IgnoreRules(..., active_skills=[...])` that unions per-skill extensions (`flutter→.dart+pubspec.yaml`, `golang→.go+go.mod`, `csharp→.cs+.csproj`) into the watched set. Wired through every callsite (`cortex reindex`, `cortex explain`, `FileWatcher`, daemon, HTTP reindex service).
+- **`cortex/cli.py reindex` + `core/http/reindex_service.py`** — `if language_for(p) is not None` filtered the scanner output to core-known languages only. Now also accepts files matching any active skill's `file_patterns`. Also flipped `--with-skills` default to **on** because framework-only projects yield an empty index without it.
+- **`core/indexing/reindex_runner.py`** — `result is None` (core parser doesn't know the language) used to be counted as an error AND skip the `files` table upsert. Now skill-claimed files are registered in `files` with a guessed language label so the dashboard, graph, and `cortex status` count them. Skill watchers still own the rich state in the watcher pass that follows.
+
+Verified on a Flutter project (DarziApp): 49 files in DB (48 dart + 1 python), Flutter skill populates 45 files / 202 classes / 20 routes.
+
 ### Fixed — Windows compatibility
 
 - **`import curses` no longer crashes the whole CLI on Windows.** `core/init_setup.py` now guards the import with a try/except and falls back to a plain numbered picker (`ENTER=all / none / 1,3,5`) when curses isn't available. `windows-curses>=2.3` is also declared as a `sys_platform == 'win32'` dependency in `pyproject.toml`, so the curses path works on Windows once the package is installed.

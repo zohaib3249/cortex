@@ -137,6 +137,23 @@ DEFAULT_IGNORE = [
 
 WATCHED_EXTENSIONS = {".py", ".js", ".ts", ".tsx", ".jsx"}
 
+# Extensions claimed by active skills get unioned into the per-instance
+# `_watched_exts` at construction time (see IgnoreRules.__init__). Without
+# this, framework-only files like *.dart / *.go / *.cs are dropped at the
+# walk filter — even though the corresponding skill is enabled.
+_SKILL_EXTENSIONS_BY_NAME: dict[str, set[str]] = {
+    "flutter": {".dart"},
+    "golang": {".go"},
+    "csharp": {".cs", ".csproj"},
+    # Python/JS/TS skills already covered by WATCHED_EXTENSIONS.
+}
+
+# Non-extension filenames (like pubspec.yaml, go.mod) claimed by skills.
+_SKILL_FILENAMES_BY_NAME: dict[str, set[str]] = {
+    "flutter": {"pubspec.yaml"},
+    "golang": {"go.mod", "go.sum"},
+}
+
 # Hard guardrails — always ignored regardless of cortexignore contents.
 # Without these, a user emptying the file could index `.git` or `.cortex`
 # itself, both of which would corrupt the index or burn disk.
@@ -157,10 +174,27 @@ class _Pattern:
 
 
 class IgnoreRules:
-    def __init__(self, patterns: list[str], repo_path: Path):
+    def __init__(
+        self,
+        patterns: list[str],
+        repo_path: Path,
+        active_skills: list[str] | None = None,
+    ):
         self._repo_path = Path(repo_path).resolve()
         self._toml_patterns = list(patterns)
         self._patterns = self._compile(self._merge_sources())
+        # Extend the watched-extension and watched-filename sets with
+        # whatever the active skills declare. Without this, framework-only
+        # languages (Dart, Go, C#) get dropped by `should_ignore` even
+        # though the skill is enabled and the watcher dispatcher would
+        # happily route them.
+        exts: set[str] = set(WATCHED_EXTENSIONS)
+        names: set[str] = set()
+        for name in (active_skills or []):
+            exts.update(_SKILL_EXTENSIONS_BY_NAME.get(name, set()))
+            names.update(_SKILL_FILENAMES_BY_NAME.get(name, set()))
+        self._watched_exts = exts
+        self._watched_names = names
 
     def _merge_sources(self) -> list[str]:
         """
@@ -307,9 +341,11 @@ class IgnoreRules:
             return self.should_ignore_dir(p)
         if self.path_is_ignored(p, is_dir=False):
             return True
-        if p.suffix.lower() not in WATCHED_EXTENSIONS:
-            return True
-        return False
+        if p.suffix.lower() in self._watched_exts:
+            return False
+        if p.name in self._watched_names:
+            return False
+        return True
 
     def iter_indexable_files(self) -> Iterator[Path]:
         """Walk repo, pruning ignored directories (faster than rglob + filter)."""

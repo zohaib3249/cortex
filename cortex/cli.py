@@ -959,7 +959,7 @@ def check_ignore(path, config):
     from core.watcher.ignore_rules import IgnoreRules
 
     cfg = _load_config(config)
-    ignore = IgnoreRules(cfg.watcher.ignore, cfg.repo_path)
+    ignore = IgnoreRules(cfg.watcher.ignore, cfg.repo_path, active_skills=cfg.skills)
     console.print_json(json.dumps(ignore.explain(Path(path)), indent=2))
 
 
@@ -1192,7 +1192,15 @@ main.add_command(skills)
 @main.command("reindex")
 @click.option("--full", is_flag=True, default=False)
 @click.option("--workers", default=0, type=int, help="Parallel workers (0 = auto)")
-@click.option("--with-skills", is_flag=True, default=False, help="Run skill watchers after core index (slower)")
+@click.option(
+    "--with-skills/--no-skills",
+    default=True,
+    help=(
+        "Run skill watchers after core index. Default: on. For projects whose "
+        "primary language is framework-only (Flutter/Dart, Go, C#), without "
+        "skill watchers the index stays empty."
+    ),
+)
 @click.option("--config", default=None)
 def reindex(full, workers, with_skills, config):
     """Reindex the repository."""
@@ -1234,10 +1242,38 @@ def reindex(full, workers, with_skills, config):
         meta_engine = MetadataEngine(storage, graph)
 
         _progress("[dim]Scanning files…[/dim]")
-        ignore = IgnoreRules(cfg.watcher.ignore, cfg.repo_path)
+        ignore = IgnoreRules(cfg.watcher.ignore, cfg.repo_path, active_skills=cfg.skills)
+
+        # Files are kept if EITHER the core parser handles them
+        # (language_for ≠ None) OR an active skill claims them via
+        # `file_patterns`. Without this, languages like Dart / Go / C# /
+        # Flutter pubspec.yaml never reach the indexer even when the
+        # corresponding skill is enabled in cortex.toml.
+        skill_patterns: list[str] = []
+        if cfg.skills:
+            # Lightweight — we just need the patterns list, not the
+            # full skill registration.
+            import fnmatch
+            import importlib
+            for name in cfg.skills:
+                try:
+                    mod = importlib.import_module(f"skills.{name}.skill")
+                    cls = getattr(mod, "SKILL_CLASS", None)
+                    if cls is None:
+                        continue
+                    skill_patterns.extend(getattr(cls, "file_patterns", []) or [])
+                except Exception:
+                    continue
+
+        def _claimed_by_skill(p: Path) -> bool:
+            if not skill_patterns:
+                return False
+            name = p.name
+            return any(fnmatch.fnmatch(name, pat) for pat in skill_patterns)
+
         files = [
             p for p in ignore.iter_indexable_files()
-            if language_for(p) is not None
+            if language_for(p) is not None or _claimed_by_skill(p)
         ]
         if full:
             console.print("[yellow]Full reindex — processing all files[/yellow]")
@@ -1436,6 +1472,7 @@ def serve(config, with_http):
                 ignore_patterns=cfg.watcher.ignore,
                 dispatcher=dispatcher,
                 storage=storage,
+                active_skills=cfg.skills,
             )
             watcher_task = asyncio.create_task(watcher.run(), name="cortex-watcher")
 
