@@ -4,82 +4,9 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-### Added — Deeper Django / Celery / Flutter parsing
+_Nothing yet._
 
-Three skill parsers had meaningful gaps that left common-but-important code invisible to the index. Each is now broader:
-
-**Django model parser** (`skills/django/parser/model_parser.py`)
-- **Auto-detects project base classes** — recognition is no longer limited to a hard-coded whitelist (`Model`, `AbstractModel`, …). A class is treated as a model when its base ends in `Model` / `Base` / `Abstract` / `Mixin`, OR it has an inner `class Meta`, OR it defines a `models.XxxField(...)`. Picks up project bases like `BaseModel`, `SoftDeleteModel`, `TenantModel`, etc. without configuration.
-- **Methods** are extracted (`__str__`, `save`, `clean`, `@property`, `@cached_property`, `@classmethod`, `@staticmethod`, async methods) with decorators preserved.
-- **Custom managers** captured: `objects = SoftDeleteManager()`, `objects = MyManager.from_queryset(...)`, `.as_manager()` — each becomes a `ModelManager` entry.
-- **Meta options** are promoted to top-level fields: `is_abstract`, `is_proxy`, `db_table` so downstream consumers don't have to dig into the raw dict.
-- **`to_model`** in relationships now handles string app refs (`'products.Product'`), `'self'`, `settings.AUTH_USER_MODEL`, and arbitrary expressions via `ast.unparse`.
-- Verified: 128 ecom models (up from constant-bound count), 154 methods (14 properties), 3 custom managers, 4 abstract bases.
-
-**Celery task parser** (`skills/celery/parser/task_parser.py`)
-- **Structured retry policy**: `max_retries`, `default_retry_delay`, `retry_backoff`, `retry_backoff_max`, `retry_jitter`, `autoretry_for` (comma-joined exception class names). Surfaced as a nested `retry_policy` dict on every task.
-- **Time / rate limits, ACKs, priority, canonical name**: `time_limit`, `soft_time_limit`, `rate_limit`, `acks_late`, `priority`, `canonical_name` (the Celery `name=` kwarg / registry key).
-- **Celery app instantiation** parsed: `app = Celery('proj', broker=…, backend=…)` becomes a structured `CeleryApp` entry; the old `list[str]` of var names is preserved through a back-compat shim.
-- **Beat schedules** extracted from both shapes: `app.conf.beat_schedule = {…}` dict literals and `sender.add_periodic_task(…)` calls inside `@app.on_after_configure.connect` / `@app.on_after_finalize.connect` handlers.
-- `CelerySkill` gained a new `list_schedules()` method exposing beat entries to MCP tools.
-- Verified: 27 ecom tasks parsed including `index_product` with `retry_policy.max=3, default_retry_delay=30, queue='search', bind=True` correctly captured.
-
-**Flutter / Dart parser** (`skills/flutter/parser/dart_parser.py`)
-- **`export 'foo.dart' show X hide Y;`** parsed into a `DartExport` list; legacy `exports: list[str]` kept for back-compat.
-- **Riverpod top-level providers** detected: `final fooProvider = Provider/StateProvider/StateNotifierProvider/ChangeNotifierProvider/FutureProvider/StreamProvider/NotifierProvider/AsyncNotifierProvider<...>(...)`. Captures `kind`, generic type-args, `autoDispose` and `family` modifiers, and source line.
-- **`mixin X on Y, Z implements W` and `extension X on Y`** declarations parsed as first-class entries with their method lists.
-- **Enhanced enums** (`enum Foo implements Bar { a(1), b('x'); … }`) parsed into `DartEnumDecl` with `DartEnumValue` entries (name + constructor args).
-- **Widget tree** for every widget class: `build()` body scanned for child-widget references (`WidgetName(`) with a curated non-widget exclusion list (`Future`, `List`, `Color`, `EdgeInsets`, etc.). Stored as `child_widgets: list[str]` on each `DartClass`.
-- **`FlutterGraphEnricher`** emits a `RENDERS` edge per child-widget reference, so the dashboard graph and `get_graph_neighbors` MCP queries show widget composition.
-- Verified on DarziApp: 64 files, 171 widgets, 26 routes, 8 providers, 8 enhanced enums, 205 widget classes (179 with child trees, 1179 total child references). Graph: 1242 nodes / 2600 edges (up from 892 / 1048).
-
-### Added — Passive `cortex serve` when a daemon already owns the repo
-
-Eliminates the root cause of `database is locked` errors instead of just absorbing them. When `cortex serve` (typically Cursor MCP) starts and detects an existing `cortex start` daemon for the same repo, it now goes **passive**: skills load into memory for MCP query handlers, but every writer path is disabled (no watcher subscription, no cluster engine, no graph replay, no skill-blob writes, no legacy-JSON purge).
-
-- **`LoaderCore` gained a `passive` flag** which each skill's `register()` checks. When set, the skill skips `get_registry().register(...)` (no dispatcher subscription), `enricher = ...` (no graph writes), and `_replay_persisted_to_graph()` (daemon already did it). State is still loaded from `skill_blob` so MCP tool handlers can answer queries normally.
-- **`cortex serve` daemon detection** is PID-file driven (authoritative). It finds the daemon's actual listening port via `port_for_pid()` even when the daemon has fallen back to a non-preferred port, then verifies identity via `/api/status.repo_path`.
-- **Watcher + cluster engine startup are gated** behind `not passive_mode` in the warmup pipeline.
-- Verified on DarziApp with a running `cortex start`: a fresh `cortex serve` logs `daemon (PID …) already owns DarziApp on :7071 — running passive (MCP only, no watcher / cluster engine / skill writers)` and serves 32 MCP tools including `list_flutter_widgets` against the shared SQLite without any DB-locked errors.
-
-Patched skills: flutter, django, nextjs, celery, react, fastapi, csharp, golang, typescript, python.
-
-### Fixed — Multi-process SQLite contention + TypeScript delete crash
-
-- **`sqlite3.OperationalError: database is locked` was bubbling out** to indexer and cluster-worker logs whenever the user ran `cortex start` (standalone daemon) AND `cortex serve` (Cursor MCP) AND a manual reindex against the same project — three writers contending on the same SQLite file. `PRAGMA busy_timeout=60_000` covers normal cases, but watcher dispatch + cluster rebuilds at the same time exhaust it. `SqliteAdapter.execute / executemany / commit` now wrap each call in a small exponential-backoff loop (up to 6 retries, capped at 2s each) so transient cross-process contention is absorbed instead of surfaced as an error. Combined with passive-mode `cortex serve` above, this is now a defence-in-depth backstop rather than the primary fix.
-- **TypeScript watcher crashed with `UnboundLocalError: cannot access local variable 'path'`** on every file delete because `path = Path(event.path)` was assigned AFTER the `event.type == DELETED` branch that already referenced `path`. The local is now bound before the branching.
-
-### Added — Flutter graph enricher
-
-Flutter projects had empty dashboards even after a successful reindex because the parser produced rich skill state but never pushed any node into the core graph. Result: 17 graph nodes (only Python `flutter_lldb_helper.py`'s functions), 0 widget clusters, no dashboard graph panel.
-
-- **`FlutterGraphEnricher`** (`skills/flutter/enrichers/flutter_graph_enricher.py`) emits per file: a `FILE` node, a `COMPONENT` node per Dart class (with kind/is_widget/is_freezed metadata), a `METHOD` node per declared method, `INHERITS` edges to bases/mixins/implements, a `URL` node per route, and a `RENDERS` edge from each route to its widget. Mirrors the Django/Next.js enricher pattern.
-- **`FlutterSkill.register()`** now wires the enricher when `core._graph_engine` is available and immediately calls `_replay_persisted_to_graph()` so a plain daemon restart (no full reindex) still hydrates the graph from `skill_blob`.
-- **`FlutterSkill.index_file()`** now calls `enricher.enrich_file()` after parsing so live edits keep the graph in sync without a reindex.
-- **`cortex reindex`** persists the graph snapshot a second time *after* the skill watcher pass. Before this fix, `run_parallel_reindex` saved the snapshot at the end of the core indexer pass (17 nodes for a Flutter repo) and the skill enrichers (875 more nodes) ran later with no save — so daemon restart found an effectively empty snapshot.
-
-Verified on DarziApp: graph went from 17 nodes / 15 edges → **892 nodes / 1048 edges** (1 module + 45 files + 209 components + 601 methods + 20 URLs + 16 fns). Cluster engine then builds **202 feature clusters** off those URL/COMPONENT nodes.
-
-### Fixed — Flutter/Dart parser correctness
-
-The regex-based Dart parser had several long-standing bugs that surfaced once Flutter projects started indexing properly. Verified on the DarziApp project (46 files, 210 classes):
-
-- **GoRoute widget extraction** captured the literal token `const` instead of the widget name from `builder: (_, __) => const HomeScreen()`. Now anchors on `GoRoute(`, balances parens to find the end, strips nested child routes (`ShellRoute { routes: [GoRoute(...), ...] }`), and skips an optional `const` keyword before the widget identifier.
-- **`material_app` detection** only matched the literal `MaterialApp(` and `CupertinoApp(`. Apps using the common `MaterialApp.router(...)` constructor were flagged `material_app=False`. Now matches `(?:Material|Cupertino)App\s*(?:\.\w+)?\s*\(`.
-- **`_classify_class`** only recognized the literal `StatelessWidget` / `StatefulWidget` names, so Riverpod's `ConsumerWidget` / `ConsumerStatefulWidget` and flutter_hooks' `HookWidget` / `HookConsumerWidget` were classified as the generic `widget`. Added a proper allowlist for both variants plus a new `state` kind for `State<T>` / `ConsumerState<T>` classes.
-- **`_parse_top_level_fns`** counted class methods (like `build()`) as top-level functions because it didn't bracket out class/enum/mixin bodies. Now precomputes the brace-balanced range of every class/enum/mixin and skips matches inside them. The regex anchor was also tightened so indented `return Foo(...) {` expressions (common inside Riverpod `Provider<T>((ref) { return Foo(...); })`) no longer slip through.
-- **`_parse_methods`** picked up method calls inside method bodies as if they were declarations (e.g. `getApplicationDocumentsDirectory()` after `await`). Now rejects matches preceded by call-like tokens (`(`, `,`, `=`, `>`, `.`, `?`).
-- **`fromJson` / `toJson` detection** only matched plain methods, missing the common `factory X.fromJson(...)` pattern. Now scans the class body directly for both shapes and promotes a plain `class X { ... fromJson ... toJson ... }` to `kind='model'`.
-
-### Fixed — Framework-only languages (Flutter, Go, C#) now indexable
-
-Reindex and the watcher silently dropped every `.dart` / `.go` / `.cs` file even when the matching skill was enabled, so the dashboard and `files` count stayed at 1 on Flutter projects. Three layered gates were filtering these files:
-
-- **`core/watcher/ignore_rules.py`** — `WATCHED_EXTENSIONS` was hard-coded to Python/JS/TS. Added `IgnoreRules(..., active_skills=[...])` that unions per-skill extensions (`flutter→.dart+pubspec.yaml`, `golang→.go+go.mod`, `csharp→.cs+.csproj`) into the watched set. Wired through every callsite (`cortex reindex`, `cortex explain`, `FileWatcher`, daemon, HTTP reindex service).
-- **`cortex/cli.py reindex` + `core/http/reindex_service.py`** — `if language_for(p) is not None` filtered the scanner output to core-known languages only. Now also accepts files matching any active skill's `file_patterns`. Also flipped `--with-skills` default to **on** because framework-only projects yield an empty index without it.
-- **`core/indexing/reindex_runner.py`** — `result is None` (core parser doesn't know the language) used to be counted as an error AND skip the `files` table upsert. Now skill-claimed files are registered in `files` with a guessed language label so the dashboard, graph, and `cortex status` count them. Skill watchers still own the rich state in the watcher pass that follows.
-
-Verified on a Flutter project (DarziApp): 49 files in DB (48 dart + 1 python), Flutter skill populates 45 files / 202 classes / 20 routes.
+## [1.0.3] — 2026-05-29
 
 ### Fixed — Windows compatibility
 
@@ -280,7 +207,8 @@ Verified on a Flutter project (DarziApp): 49 files in DB (48 dart + 1 python), F
 - First public release on PyPI.
 
 <!-- Compare links — GitHub renders the `## [x.y.z]` headings as links to these diff URLs -->
-[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/zohaib3249/cortex/compare/v1.0.3...HEAD
+[1.0.3]: https://github.com/zohaib3249/cortex/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/zohaib3249/cortex/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/zohaib3249/cortex/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/zohaib3249/cortex/compare/v0.0.9...v1.0.0
