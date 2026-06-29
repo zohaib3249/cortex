@@ -1,93 +1,67 @@
 # agentcortex
 
-**Semantic infrastructure for AI coding agents** — symbol index, call graph, framework skills, MCP tools, and a live dashboard for Cursor, Claude Code, and other editors.
-
-Install the package, then use the **`cortex`** CLI in any project.
+**Semantic infrastructure for AI coding agents** — index a project once, serve it to Cursor / Claude Code over MCP, stop letting your agent re-grep the repo every turn.
 
 ```bash
 pip install agentcortex
 ```
 
-Requires **Python 3.11+**.
+Requires **Python 3.11+**. Works on macOS, Linux, and Windows.
 
 ---
 
 ## Quick start
 
-In **your project** (not inside the agentcortex install directory):
+In your project (not inside the install directory):
 
 ```bash
 cd /path/to/your-app
-cortex init                  # name, port, skills, repo path
+cortex init                  # write .cortex/cortex.toml + ignore
 cortex add cursor            # or: cortex add claude
 ```
 
-When your editor connects Cortex MCP, it runs `cortex serve`, which starts MCP tools and the **dashboard** at `http://127.0.0.1:7070` (port configurable in `.cortex/cortex.toml`).
+Open your editor. The MCP integration auto-spawns `cortex serve`, which brings up the live dashboard at **http://localhost:7070**. No background daemon required.
 
-Optional background indexer (watches files on save):
-
-```bash
-cortex start
-```
+For headless / terminal-only use you can still run `cortex start` to keep the indexer alive without an editor.
 
 ---
 
-## What you get
+## What's in the box
 
-| Feature | Description |
-|---------|-------------|
-| **Symbol index** | Python, JavaScript, TypeScript via tree-sitter |
-| **MCP tools** | `find_symbol`, `find_symbol_usages`, `trace_symbol_calls`, `get_file_metadata`, and more |
-| **Framework skills** | Optional packs: `python`, `django`, `react`, `typescript`, `nextjs`, `celery` |
-| **Dashboard** | Graph explorer, issues, operations panel |
-| **Agent wiring** | `cortex add cursor` / `cortex add claude` installs MCP config and agent rules |
+- **10 framework skills** — Django, Next.js, FastAPI, Flutter, React, TypeScript, Celery, Go, C#, Python
+- **74 MCP tools** — `find_symbol`, `find_symbol_usages`, `trace_symbol_calls`, `find_dependencies`, `search_codebase`, `get_code_issues`, `find_clusters`, `check_impact`, `get_pattern`, plus every skill's framework-specific tools (`list_django_urls`, `trace_request_flow`, `list_flutter_widgets`, `list_celery_tasks`, …)
+- **Code graph** — calls, imports, contains, exposes, renders, inherits — across files and frameworks (URL → view → serializer → model for Django; route → page → component for Next.js; widget → state → API for Flutter)
+- **Hierarchical cluster engine** — project → app → feature, auto-seeded from execution roots
+- **Redundancy engine** — `check_impact` + `get_pattern` MCP tools and a sharpened agent dedupe gate so the agent extends your code instead of duplicating it
+- **Live dashboard** — file tree, graph explorer, Clusters tab, Feed, Logs, MCP tool runner
 
-All project data stays under **`.cortex/`** in each repo you index. Nothing is sent to a cloud service by default.
+All data is local under `.cortex/` in each repo. Nothing leaves your machine.
 
 ---
 
 ## Common commands
 
-| Command | Description |
-|---------|-------------|
-| `cortex init` | Create `.cortex/cortex.toml` and `.cortex/cortexignore` |
+| Command | Purpose |
+|---|---|
+| `cortex init` | Create `.cortex/cortex.toml` + `cortexignore` |
 | `cortex add cursor` | Wire `.cursor/mcp.json` + rules |
 | `cortex add claude` | Wire `.mcp.json` + `.claude/rules/` |
-| `cortex start` | Background daemon (indexer + HTTP API) |
-| `cortex serve` | MCP over stdio (used by editors) |
-| `cortex skills add django python` | Enable skills |
+| `cortex status` | Daemon health, indexing progress, live counts |
 | `cortex dashboard` | Open the web UI |
-| `cortex reindex` | Re-scan the repository |
-| `cortex status` | Daemon health and stats |
+| `cortex skills add <name>` | Enable a skill (auto-syncs agent rules) |
+| `cortex reindex` | Force a full rebuild |
+| `cortex clusters rebuild` | Rebuild the project → app → feature tree |
+| `cortex start` / `cortex stop` | Optional headless daemon (not needed when an editor MCP is connected) |
 
 Run `cortex --help` for the full list.
 
 ---
 
-## Skills
-
-Enable with `cortex skills add <name>`:
-
-| Skill | Examples |
-|-------|----------|
-| `python` | `get_function_signature`, `get_python_issues` |
-| `django` | `trace_request_flow`, `list_django_urls` |
-| `react` | `list_react_components`, `trace_component_tree` |
-| `typescript` | `get_typescript_issues`, `list_typescript_exports` |
-| `nextjs` | `get_route_tree`, `find_server_actions` |
-| `celery` | `list_celery_tasks` |
-
----
-
 ## Documentation
 
-Full docs, source code, and contributing guidelines:
-
-**https://github.com/zohaib3249/cortex**
-
-- [Getting started](https://github.com/zohaib3249/cortex/blob/master/docs/getting-started.md)
-- [Editor integrations](https://github.com/zohaib3249/cortex/tree/master/integrations)
+- Source code and full README: **https://github.com/zohaib3249/cortex**
 - [Changelog](https://github.com/zohaib3249/cortex/blob/master/CHANGELOG.md) — release notes for every version
+- [Editor integrations](https://github.com/zohaib3249/cortex/tree/master/integrations)
 
 ---
 
@@ -95,4 +69,4 @@ Full docs, source code, and contributing guidelines:
 
 **Cortex Personal Use License** — personal and non-commercial use only. See [LICENSE](https://github.com/zohaib3249/cortex/blob/master/LICENSE) on GitHub.
 
-Commercial use requires a separate agreement with the maintainers.
+Commercial use (company, client work, SaaS, resale) requires a separate agreement.

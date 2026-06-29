@@ -6,6 +6,8 @@ Cortex stores symbol metadata in **SQLite** at `.cortex/metadata.db` (configurab
 
 - **WAL mode** (`PRAGMA journal_mode=WAL`) — readers do not block readers; one writer at a time.
 - **Busy timeout** — 60 seconds; the adapter retries on `database is locked` during open.
+- **Per-write retry layer** — `SqliteAdapter.execute / executemany / commit` wrap every write in a small exponential-backoff loop (6 attempts) so when several Cortex processes (e.g. `cortex start` daemon + Cursor's `cortex serve` + a manual reindex) contend for the writer, the user sees recoverable contention instead of watcher errors.
+- **Passive mode** — `cortex serve` detects when another Cortex daemon already owns the repo (matching `repo_path` in `/api/status`) and skips its own writers (watcher + cluster engine) so the two processes don't fight for the write lock.
 - **Batch writes** — reindex uses `begin_batch()` / `end_batch()` to reduce commit churn.
 
 ## Multiple processes
